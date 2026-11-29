@@ -201,7 +201,58 @@ export interface Notebook {
   isLocked?: boolean;
   pinned?: boolean;
   tags?: string[];
+  linkedNotebookIds?: string[];
   searchSnippet?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ImageOcclusionMask {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label?: string;
+}
+
+export type FlashcardKind = 'basic' | 'image-occlusion';
+
+export interface Flashcard {
+  id: string;
+  notebookId: string;
+  pageId: string | null;
+  kind: FlashcardKind;
+  front: string;
+  back: string;
+  imageDataUrl?: string;
+  masks?: ImageOcclusionMask[];
+  intervalDays: number;
+  easeFactor: number;
+  repetitions: number;
+  lapses: number;
+  dueAt: number;
+  lastReviewedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AudioNoteBookmark {
+  id: string;
+  timeSec: number;
+  label: string;
+  pageId?: string | null;
+}
+
+export interface AudioNoteClip {
+  id: string;
+  notebookId: string;
+  pageId: string | null;
+  title: string;
+  mimeType: string;
+  durationSec: number;
+  audioData: ArrayBuffer | null;
+  bookmarks: AudioNoteBookmark[];
   createdAt: number;
   updatedAt: number;
 }

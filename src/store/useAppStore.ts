@@ -42,6 +42,11 @@ import { DEFAULT_WHITEBOARD_PAPER } from '../canvas/whiteboard';
 import { db } from '../db/database';
 import { createDefaultNoteDocumentData, NOTEBOOK_UNDO_WINDOW_MS, repository } from '../db/repository';
 import { resolveSlidePaperConfig } from '../slides/slidePresets';
+import {
+  type CreateFlashcardInput,
+  type FlashcardRating,
+  extractLinkedNotebookIdsFromPages,
+} from '../study/flashcardsEngine';
 import { buildSearchSnippetFromPages, normalizeTagList } from '../utils/studioTags';
 import type {
   BoundingBox,
@@ -49,6 +54,7 @@ import type {
   CoverConfig,
   CustomFontRecord,
   DrawingLayer,
+  Flashcard,
   Folder,
   Notebook,
   NotebookMode,
@@ -372,6 +378,10 @@ interface AppState {
   splitPane: SplitPaneSnapshot | null;
   activePaneSide: 'left' | 'right';
 
+  // Active Study Flashcards state
+  flashcards: Flashcard[];
+  dueFlashcardCount: number;
+
   // Tool & Canvas settings
   activeTool: ToolType;
   activeBrushId: BrushPresetId;
@@ -446,6 +456,10 @@ interface AppState {
   initApp: () => Promise<void>;
   refreshShelf: () => Promise<void>;
   refreshTemplates: () => Promise<void>;
+  refreshFlashcards: () => Promise<void>;
+  createFlashcards: (inputs: CreateFlashcardInput[]) => Promise<Flashcard[]>;
+  reviewFlashcard: (id: string, rating: FlashcardRating) => Promise<void>;
+  deleteFlashcard: (id: string) => Promise<void>;
   setActiveWorkspaceFilter: (filter: 'all' | WorkspaceCategory) => void;
   navigateToFolder: (folderId: string | null) => Promise<void>;
   createFolder: (name: string, color: string) => Promise<void>;
@@ -1109,6 +1123,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   saveStatus: 'saved',
   splitPane: null,
   activePaneSide: 'left',
+  flashcards: [],
+  dueFlashcardCount: 0,
 
   activeTool: initialPrefs.defaultTool,
   activeBrushId: initialPrefs.defaultBrushId,
@@ -1177,10 +1193,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   copiedTextboxStyle: null,
 
   initApp: async () => {
-    const [, , , storedFonts, snippetBackfill] = await Promise.all([
+    const [, , , , storedFonts, snippetBackfill] = await Promise.all([
       get().refreshShelf(),
       get().refreshTemplates(),
       get().refreshTrash(),
+      get().refreshFlashcards(),
       db.customFonts.orderBy('createdAt').toArray().catch(() => [] as CustomFontRecord[]),
       repository.backfillMissingSearchSnippets().catch(() => ({} as Record<string, string>)),
     ]);
@@ -1224,6 +1241,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshTemplates: async () => {
     const customTemplates = await repository.getCustomTemplates();
     set({ customTemplates });
+  },
+
+  refreshFlashcards: async () => {
+    const flashcards = await repository.getAllFlashcards().catch(() => [] as Flashcard[]);
+    const now = Date.now();
+    set({
+      flashcards,
+      dueFlashcardCount: flashcards.filter((c) => c.dueAt <= now).length,
+    });
+  },
+
+  createFlashcards: async (inputs) => {
+    const created = await repository.createFlashcards(inputs);
+    if (created.length > 0) {
+      await get().refreshFlashcards();
+    }
+    return created;
+  },
+
+  reviewFlashcard: async (id, rating) => {
+    await repository.reviewFlashcard(id, rating);
+    await get().refreshFlashcards();
+  },
+
+  deleteFlashcard: async (id) => {
+    await repository.deleteFlashcard(id);
+    await get().refreshFlashcards();
   },
 
   navigateToFolder: async (folderId) => {
@@ -2073,12 +2117,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       const nextSnippet = splitPane.notebook.isLocked
         ? ''
         : buildSearchSnippetFromPages(nextPages, false);
-      const nextNb = { ...splitPane.notebook, searchSnippet: nextSnippet, updatedAt: now };
+      const nextLinks = splitPane.notebook.isLocked
+        ? []
+        : extractLinkedNotebookIdsFromPages(nextPages, false);
+      const nextNb = {
+        ...splitPane.notebook,
+        searchSnippet: nextSnippet,
+        linkedNotebookIds: nextLinks,
+        updatedAt: now,
+      };
       set({
         saveStatus: 'saving',
         splitPane: { ...splitPane, notebook: nextNb, pages: nextPages },
         notebooks: notebooks.map((nb) =>
-          nb.id === nextNb.id ? { ...nb, searchSnippet: nextSnippet, updatedAt: now } : nb,
+          nb.id === nextNb.id
+            ? { ...nb, searchSnippet: nextSnippet, linkedNotebookIds: nextLinks, updatedAt: now }
+            : nb,
         ),
       });
       void repository
@@ -2094,13 +2148,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     const nextSnippet = activeNotebook.isLocked
       ? ''
       : buildSearchSnippetFromPages(nextPages, false);
-    const nextNb = { ...activeNotebook, searchSnippet: nextSnippet, updatedAt: now };
+    const nextLinks = activeNotebook.isLocked
+      ? []
+      : extractLinkedNotebookIdsFromPages(nextPages, false);
+    const nextNb = {
+      ...activeNotebook,
+      searchSnippet: nextSnippet,
+      linkedNotebookIds: nextLinks,
+      updatedAt: now,
+    };
     set({
       saveStatus: 'saving',
       activeNotebook: nextNb,
       pages: nextPages,
       notebooks: notebooks.map((nb) =>
-        nb.id === nextNb.id ? { ...nb, searchSnippet: nextSnippet, updatedAt: now } : nb,
+        nb.id === nextNb.id
+          ? { ...nb, searchSnippet: nextSnippet, linkedNotebookIds: nextLinks, updatedAt: now }
+          : nb,
       ),
     });
     void repository
@@ -2124,12 +2188,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       const nextSnippet = splitPane.notebook.isLocked
         ? ''
         : buildSearchSnippetFromPages(nextPages, false);
-      const nextNb = { ...splitPane.notebook, searchSnippet: nextSnippet, updatedAt: now };
+      const nextLinks = splitPane.notebook.isLocked
+        ? []
+        : extractLinkedNotebookIdsFromPages(nextPages, false);
+      const nextNb = {
+        ...splitPane.notebook,
+        searchSnippet: nextSnippet,
+        linkedNotebookIds: nextLinks,
+        updatedAt: now,
+      };
       set({
         saveStatus: 'saving',
         splitPane: { ...splitPane, notebook: nextNb, pages: nextPages },
         notebooks: notebooks.map((nb) =>
-          nb.id === nextNb.id ? { ...nb, searchSnippet: nextSnippet, updatedAt: now } : nb,
+          nb.id === nextNb.id
+            ? { ...nb, searchSnippet: nextSnippet, linkedNotebookIds: nextLinks, updatedAt: now }
+            : nb,
         ),
       });
       void repository

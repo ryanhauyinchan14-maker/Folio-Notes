@@ -2,6 +2,18 @@
 
 All notable changes to **Folio Notes / Folio Studio** are documented in this file.
 
+## [2.3.0] - 2026-11-29
+
+### Added
+- **Cross-Mode `[[Wiki Backlinks]]` (`tiptapExtensions.ts`, `WikiLinkPopup.tsx`, `NotesOutlineSidebar.tsx`, `SplitWorkspacePickerModal.tsx`):**
+  - Type `[[` or run `/link` in Notes Mode to link any unlocked Drawing Board, Infinite Board, Doc, or Slides Deck inline. Clicking opens the linked workspace directly; `Shift+Click` or clicking the compact split icon opens it side-by-side.
+  - Added Dexie `version(7)` multi-entry indexing for `*linkedNotebookIds` (`repository.ts`), displaying incoming backlinks in `NotesOutlineSidebar` and as **Linked References** in `SplitWorkspacePickerModal` (strictly cleared when Vault-locked).
+- **SM-2 Flashcards Studio & Image Occlusion (`flashcardsEngine.ts`, `FlashcardsStudioModal.tsx`):**
+  - Added built-in SM-2 spaced repetition review (`Again`, `Hard`, `Good`, `Easy` with interval previews and `Space` / `1–4` hotkeys) accessible from the Home Shelf left rail (`dueFlashcardCount` badge) and `Ctrl+K` Command Palette.
+  - Added **Image Occlusion** cards allowing rectangular mask placement over captured Drawing Board / PDF pages or uploaded images, plus 1-click **Generate Flashcards** from Notes Docs and Slides Decks.
+- **Timestamped Audio Lecture Notes (`AudioNotesPopover.tsx`):**
+  - Record live audio locally (`MediaRecorder`) or import audio clips (`.mp3`, `.wav`, `.m4a`, `.webm`) into IndexedDB from Notes Mode or Drawing Board Mode, attach timestamped bookmarks, jump playback directly, and insert clickable timestamps into Notes Docs (disabled on Vault-locked items).
+
 ## [2.2.0] - 2026-11-29
 
 ### Added

@@ -6,6 +6,7 @@ import {
   Heading2,
   Heading3,
   ImagePlus,
+  Link2,
   List,
   ListOrdered,
   MessageSquareQuote,
@@ -135,6 +136,14 @@ export const NOTES_SLASH_COMMANDS: SlashCommandItem[] = [
     keywords: ['sketch', 'canvas', 'drawing', 'board'],
     icon: <Palette className="h-4 w-4 text-[var(--crimson-500)]" />,
     run: (_editor, { onOpenInsertSketch }) => onOpenInsertSketch?.(),
+  },
+  {
+    id: 'wikilink',
+    label: 'Link Studio Item [[',
+    description: 'Connect any Canvas, Doc, or Slides Deck',
+    keywords: ['link', 'backlink', 'wiki', 'reference'],
+    icon: <Link2 className="h-4 w-4 text-[var(--crimson-500)]" />,
+    run: (editor) => editor.chain().focus().insertContent('[[').run(),
   },
   {
     id: 'divider',

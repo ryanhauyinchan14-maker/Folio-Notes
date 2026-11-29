@@ -1,17 +1,24 @@
 import React from 'react';
-import { ListTree } from 'lucide-react';
+import { Columns2, Link2, ListTree } from 'lucide-react';
 import type { NoteOutlineItem } from '../../notes/noteExport';
+import type { Notebook } from '../../types/notes';
 
 interface NotesOutlineSidebarProps {
   open: boolean;
   items: NoteOutlineItem[];
+  incomingBacklinks?: Notebook[];
   onSelectHeading: (index: number) => void;
+  onOpenBacklink?: (notebookId: string) => void;
+  onSplitBacklink?: (notebookId: string) => void;
 }
 
 export const NotesOutlineSidebar: React.FC<NotesOutlineSidebarProps> = ({
   open,
   items,
+  incomingBacklinks = [],
   onSelectHeading,
+  onOpenBacklink,
+  onSplitBacklink,
 }) => {
   if (!open) return null;
 
@@ -45,6 +52,52 @@ export const NotesOutlineSidebar: React.FC<NotesOutlineSidebarProps> = ({
             </button>
           ))
         )}
+
+        {/* Cross-Mode Incoming Backlinks */}
+        <div
+          data-testid="notes-backlinks-section"
+          className="mt-4 border-t border-[var(--border-subtle)] pt-3"
+        >
+          <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-[var(--navy-600)]">
+            <Link2 className="h-3 w-3 text-[var(--crimson-500)]" />
+            <span>Backlinks ({incomingBacklinks.length})</span>
+          </div>
+          {incomingBacklinks.length === 0 ? (
+            <p className="px-1 text-[11px] leading-relaxed text-[var(--navy-600)]">
+              Type <code className="rounded bg-[var(--surface-seal)] px-1">[[</code> in any Doc to connect studio items.
+            </p>
+          ) : (
+            <div className="space-y-1">
+              {incomingBacklinks.map((nb) => (
+                <div
+                  key={nb.id}
+                  data-testid={`backlink-item-${nb.id}`}
+                  className="flex items-center justify-between gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/80 px-2 py-1"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenBacklink?.(nb.id)}
+                    className="folio-press min-w-0 flex-1 truncate text-left text-[11px] font-semibold text-[var(--navy-900)] hover:text-[var(--crimson-500)]"
+                    title={`Open ${nb.title}`}
+                  >
+                    {nb.title}
+                  </button>
+                  {onSplitBacklink && (
+                    <button
+                      type="button"
+                      data-testid={`backlink-split-${nb.id}`}
+                      onClick={() => onSplitBacklink(nb.id)}
+                      title={`Open ${nb.title} side-by-side`}
+                      className="folio-press shrink-0 rounded p-1 text-[var(--navy-600)] hover:bg-[var(--surface-tint)] hover:text-[var(--crimson-500)]"
+                    >
+                      <Columns2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );

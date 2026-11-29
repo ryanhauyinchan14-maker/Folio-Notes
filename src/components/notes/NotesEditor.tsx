@@ -7,14 +7,16 @@ import {
   Columns2,
   Download,
   FileText,
+  GraduationCap,
   ListTree,
+  Mic,
   Presentation,
   Printer,
   Settings,
   Sparkles,
 } from 'lucide-react';
 import { COVER_PRESETS } from '../../constants/covers';
-import { createDefaultNoteDocumentData } from '../../db/repository';
+import { createDefaultNoteDocumentData, repository } from '../../db/repository';
 import {
   buildStandaloneNoteHtml,
   computeNoteStats,
@@ -22,10 +24,19 @@ import {
   extractNoteOutline,
   noteJsonToMarkdown,
 } from '../../notes/noteExport';
-import { createNotesExtensions } from '../../notes/tiptapExtensions';
+import {
+  createNotesExtensions,
+  type WikiLinkEventDetail,
+} from '../../notes/tiptapExtensions';
 import { convertNoteDocToSlides } from '../../slides/docToSlides';
 import { useAppStore } from '../../store/useAppStore';
-import type { NoteDocumentData, NotePageMargins, NotePageStyle } from '../../types/notes';
+import { generateFlashcardsFromNoteDoc } from '../../study/flashcardsEngine';
+import type {
+  Notebook,
+  NoteDocumentData,
+  NotePageMargins,
+  NotePageStyle,
+} from '../../types/notes';
 import {
   buildFolioNotebookExport,
   sanitizeExportFilename,
@@ -33,13 +44,16 @@ import {
 } from '../../utils/exportNotebook';
 import { isSupportedImageFile, processUploadedImage } from '../../utils/imageImport';
 import { resolveDeskBackdropProps } from '../../utils/settings';
+import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
 import { InsertSketchModal } from '../modals/InsertSketchModal';
 import { SettingsModal } from '../modals/SettingsModal';
 import { SplitWorkspacePickerModal } from '../modals/SplitWorkspacePickerModal';
+import { AudioNotesPopover, formatAudioTime } from '../studio/AudioNotesPopover';
 import { NotesAiPanel } from './NotesAiPanel';
 import { NotesFormattingToolbar } from './NotesFormattingToolbar';
 import { NotesOutlineSidebar } from './NotesOutlineSidebar';
 import { NotesSlashMenu } from './NotesSlashMenu';
+import { WikiLinkPopup } from './WikiLinkPopup';
 
 const MARGIN_PX: Record<NotePageMargins, number> = {
   narrow: 40,
@@ -66,10 +80,12 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   const deskBackdrop = useAppStore((s) => s.deskBackdrop);
   const deskCustomColor = useAppStore((s) => s.deskCustomColor);
   const closeNotebook = useAppStore((s) => s.closeNotebook);
+  const openNotebook = useAppStore((s) => s.openNotebook);
   const updateNotebookMeta = useAppStore((s) => s.updateNotebookMeta);
   const saveNotePageData = useAppStore((s) => s.saveNotePageData);
   const createNotebook = useAppStore((s) => s.createNotebook);
   const openSplitNotebook = useAppStore((s) => s.openSplitNotebook);
+  const createFlashcards = useAppStore((s) => s.createFlashcards);
   const defaultSlideSizePreset = useAppStore((s) => s.defaultSlideSizePreset);
 
   const activePage = pages[0] ?? null;
@@ -86,6 +102,8 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [splitPickerOpen, setSplitPickerOpen] = useState(false);
   const [sketchModalOpen, setSketchModalOpen] = useState(false);
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
   const [convertingSlides, setConvertingSlides] = useState(false);
   const [docZoom, setDocZoom] = useState(1);
 
@@ -107,6 +125,13 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
     range: { from: number; to: number } | null;
     position: { left: number; top: number };
   }>({ open: false, query: '', range: null, position: { left: 160, top: 200 } });
+  const [wikiState, setWikiState] = useState<{
+    open: boolean;
+    query: string;
+    range: { from: number; to: number } | null;
+    position: { left: number; top: number };
+  }>({ open: false, query: '', range: null, position: { left: 180, top: 220 } });
+  const [incomingBacklinks, setIncomingBacklinks] = useState<Notebook[]>([]);
 
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -177,6 +202,36 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
     };
   }, [flushPendingSave]);
 
+  useEffect(() => {
+    if (!activeNotebook || activeNotebook.isLocked) {
+      setIncomingBacklinks([]);
+      return;
+    }
+    let cancelled = false;
+    void repository.getIncomingBacklinks(activeNotebook.id).then((items) => {
+      if (!cancelled) setIncomingBacklinks(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNotebook?.id, activeNotebook?.isLocked]);
+
+  useEffect(() => {
+    if (paneRole === 'split') return;
+    const handleOpenWiki = (ev: Event) => {
+      const detail = (ev as CustomEvent<WikiLinkEventDetail>).detail;
+      if (!detail?.targetId) return;
+      flushPendingSave();
+      if (detail.split) {
+        void openSplitNotebook(detail.targetId);
+      } else {
+        void openNotebook(detail.targetId);
+      }
+    };
+    window.addEventListener('folio:open-wiki-link', handleOpenWiki);
+    return () => window.removeEventListener('folio:open-wiki-link', handleOpenWiki);
+  }, [paneRole, flushPendingSave, openNotebook, openSplitNotebook]);
+
   const editor = useEditor({
     extensions,
     content: initialNoteData.contentJson,
@@ -207,31 +262,54 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
       setNoteJson(json);
       setPlainText(text);
 
-      // Detect slash command trigger ("/" at block start or after whitespace)
+      // Detect wiki-link trigger ("[[query") or slash command trigger ("/")
       const { from } = ed.state.selection;
       const $pos = ed.state.selection.$from;
       const textBefore = $pos.parent.textBetween(0, $pos.parentOffset, '\0', '\0');
-      const match = /(?:^|\s)\/([a-zA-Z0-9]*)$/.exec(textBefore);
-      if (match) {
-        const query = match[1] ?? '';
-        const slashFrom = from - query.length - 1;
+      const wikiMatch = /\[\[([^\[\]]*)$/.exec(textBefore);
+      const match = wikiMatch ? null : /(?:^|\s)\/([a-zA-Z0-9]*)$/.exec(textBefore);
+
+      const computePopupPos = () => {
         let left = 180;
         let top = 220;
         try {
           const coords = ed.view.coordsAtPos(from);
-          left = Math.max(16, Math.min(window.innerWidth - 280, coords.left));
+          left = Math.max(16, Math.min(window.innerWidth - 290, coords.left));
           top = Math.max(80, Math.min(window.innerHeight - 300, coords.bottom + 8));
         } catch {
           // Safe fallback in jsdom or detached views
         }
-        setSlashState({
+        return { left, top };
+      };
+
+      if (wikiMatch) {
+        const wQuery = wikiMatch[1] ?? '';
+        const wikiFrom = from - wQuery.length - 2;
+        setWikiState({
           open: true,
-          query,
-          range: { from: slashFrom, to: from },
-          position: { left, top },
+          query: wQuery,
+          range: { from: wikiFrom, to: from },
+          position: computePopupPos(),
         });
-      } else if (slashState.open) {
-        setSlashState((prev) => ({ ...prev, open: false }));
+        if (slashState.open) {
+          setSlashState((prev) => ({ ...prev, open: false }));
+        }
+      } else {
+        if (wikiState.open) {
+          setWikiState((prev) => ({ ...prev, open: false }));
+        }
+        if (match) {
+          const query = match[1] ?? '';
+          const slashFrom = from - query.length - 1;
+          setSlashState({
+            open: true,
+            query,
+            range: { from: slashFrom, to: from },
+            position: computePopupPos(),
+          });
+        } else if (slashState.open) {
+          setSlashState((prev) => ({ ...prev, open: false }));
+        }
       }
 
       const nextData: NoteDocumentData = {
@@ -376,6 +454,21 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
     }
   };
 
+  const handleGenerateFlashcards = async () => {
+    if (!activeNotebook) return;
+    setExportOpen(false);
+    flushPendingSave();
+    const cards = generateFlashcardsFromNoteDoc(
+      activeNotebook.id,
+      activeNotebook.title,
+      latestDataRef.current,
+    );
+    if (cards.length > 0) {
+      await createFlashcards(cards);
+    }
+    setFlashcardsOpen(true);
+  };
+
   const deskAppearance = resolveDeskBackdropProps(deskBackdrop, deskCustomColor);
 
   return (
@@ -460,6 +553,22 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
               </>
             )}
           </span>
+
+          <button
+            type="button"
+            data-testid="notes-audio-btn"
+            title="Audio Lecture Notes"
+            aria-pressed={audioOpen}
+            onClick={() => setAudioOpen((o) => !o)}
+            className={`folio-press inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-bold ${
+              audioOpen
+                ? 'folio-glass-active'
+                : 'border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-tint)]'
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+            <span className="hidden sm:inline">Audio</span>
+          </button>
 
           <button
             type="button"
@@ -564,6 +673,15 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
                   <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--crimson-500)]" />
                   <span>Convert &amp; Open Split View</span>
                 </button>
+                <button
+                  type="button"
+                  data-testid="notes-generate-flashcards-btn"
+                  onClick={() => void handleGenerateFlashcards()}
+                  className="folio-press flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-tint)]"
+                >
+                  <GraduationCap className="h-3.5 w-3.5 shrink-0 text-[var(--crimson-500)]" />
+                  <span>Generate Flashcards</span>
+                </button>
               </div>
             )}
           </div>
@@ -584,7 +702,16 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
         <NotesOutlineSidebar
           open={outlineOpen}
           items={outlineItems}
+          incomingBacklinks={incomingBacklinks}
           onSelectHeading={handleSelectHeading}
+          onOpenBacklink={(id) => {
+            flushPendingSave();
+            void openNotebook(id);
+          }}
+          onSplitBacklink={(id) => {
+            flushPendingSave();
+            void openSplitNotebook(id);
+          }}
         />
 
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -680,6 +807,16 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
             onOpenInsertSketch={() => setSketchModalOpen(true)}
             onClose={() => setSlashState((prev) => ({ ...prev, open: false }))}
           />
+
+          <WikiLinkPopup
+            open={wikiState.open}
+            query={wikiState.query}
+            position={wikiState.position}
+            editor={editor}
+            wikiRange={wikiState.range}
+            currentNotebookId={activeNotebook?.id}
+            onClose={() => setWikiState((prev) => ({ ...prev, open: false }))}
+          />
         </div>
 
         <NotesAiPanel
@@ -724,6 +861,31 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
           editor?.chain().focus().setImage({ src: dataUrl, alt: label }).run();
         }}
         onClose={() => setSketchModalOpen(false)}
+      />
+
+      {activeNotebook && (
+        <AudioNotesPopover
+          open={audioOpen}
+          notebook={activeNotebook}
+          activePageId={activePage?.id ?? null}
+          onInsertTimestampNote={(label, timeSec) => {
+            editor
+              ?.chain()
+              .focus()
+              .insertContent(
+                `<p><strong>[🎙 ${formatAudioTime(timeSec)}]</strong> ${label}</p>`,
+              )
+              .run();
+          }}
+          onClose={() => setAudioOpen(false)}
+        />
+      )}
+
+      <FlashcardsStudioModal
+        open={flashcardsOpen}
+        initialTab="review"
+        scopeNotebookId={activeNotebook?.id ?? null}
+        onClose={() => setFlashcardsOpen(false)}
       />
     </div>
   );

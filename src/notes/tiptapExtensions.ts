@@ -12,6 +12,118 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import StarterKit from '@tiptap/starter-kit';
 import katex from 'katex';
 
+export interface WikiLinkEventDetail {
+  targetId: string;
+  split: boolean;
+}
+
+const WikiLinkNodeView: React.FC<NodeViewProps> = ({ node }) => {
+  const targetId = String(node.attrs.targetId ?? '');
+  const title = String(node.attrs.title ?? 'Untitled');
+  const mode = String(node.attrs.mode ?? 'notebook');
+  const modePrefix = mode === 'notes' ? 'Doc' : mode === 'slides' ? 'Slides' : mode === 'whiteboard' ? 'Board' : 'Canvas';
+
+  const dispatchOpen = (split: boolean, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!targetId) return;
+    window.dispatchEvent(
+      new CustomEvent<WikiLinkEventDetail>('folio:open-wiki-link', {
+        detail: { targetId, split },
+      }),
+    );
+  };
+
+  return React.createElement(
+    NodeViewWrapper,
+    {
+      as: 'span',
+      contentEditable: false,
+      className:
+        'inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface-seal)]/80 px-2 py-0.5 align-baseline text-[12px] font-semibold text-[var(--navy-900)] shadow-2xs mx-0.5',
+    },
+    React.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-testid': `wiki-link-chip-${targetId}`,
+        onClick: (e: React.MouseEvent) =>
+          dispatchOpen(e.shiftKey || e.ctrlKey || e.metaKey, e),
+        title: `Open ${title} (Shift+Click for Split View)`,
+        className:
+          'inline-flex items-center gap-1 hover:text-[var(--crimson-500)] cursor-pointer',
+      },
+      React.createElement(
+        'span',
+        { className: 'text-[10px] font-bold uppercase tracking-wider text-[var(--crimson-500)]' },
+        modePrefix,
+      ),
+      React.createElement('span', null, title),
+    ),
+    React.createElement(
+      'button',
+      {
+        type: 'button',
+        'data-testid': `wiki-link-split-${targetId}`,
+        onClick: (e: React.MouseEvent) => dispatchOpen(true, e),
+        title: `Open ${title} in Split View`,
+        'aria-label': `Open ${title} side-by-side`,
+        className:
+          'ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold text-[var(--navy-600)] hover:bg-white/75 hover:text-[var(--crimson-500)]',
+      },
+      '⧉',
+    ),
+  );
+};
+
+export const WikiLink = Node.create({
+  name: 'wikiLink',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+
+  addAttributes() {
+    return {
+      targetId: {
+        default: '',
+        parseHTML: (el) => (el as HTMLElement).getAttribute('data-target-id') || '',
+        renderHTML: (attrs) => ({ 'data-target-id': String(attrs.targetId ?? '') }),
+      },
+      title: {
+        default: 'Untitled',
+        parseHTML: (el) => (el as HTMLElement).getAttribute('data-title') || 'Untitled',
+        renderHTML: (attrs) => ({ 'data-title': String(attrs.title ?? 'Untitled') }),
+      },
+      mode: {
+        default: 'notebook',
+        parseHTML: (el) => (el as HTMLElement).getAttribute('data-mode') || 'notebook',
+        renderHTML: (attrs) => ({ 'data-mode': String(attrs.mode ?? 'notebook') }),
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'span[data-wiki-link]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'span',
+      mergeAttributes(HTMLAttributes, { 'data-wiki-link': 'true' }),
+      `[[${String(HTMLAttributes['data-title'] ?? 'Link')}]]`,
+    ];
+  },
+
+  renderText({ node }) {
+    return `[[${String(node.attrs.title ?? 'Link')}]]`;
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(WikiLinkNodeView);
+  },
+});
+
 export const CalloutBlock = Node.create({
   name: 'calloutBlock',
   group: 'block',
@@ -190,5 +302,6 @@ export function createNotesExtensions() {
     }),
     CalloutBlock,
     MathBlock,
+    WikiLink,
   ];
 }

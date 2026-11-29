@@ -8,11 +8,20 @@ import {
   createStarterSlideData,
   resolveSlidePaperConfig,
 } from '../slides/slidePresets';
+import {
+  type CreateFlashcardInput,
+  type FlashcardRating,
+  extractLinkedNotebookIdsFromPages,
+  reviewFlashcardSm2,
+} from '../study/flashcardsEngine';
 import { buildSearchSnippetFromPages, normalizeTagList } from '../utils/studioTags';
 import type {
+  AudioNoteBookmark,
+  AudioNoteClip,
   CoverConfig,
   DrawingLayer,
   EncryptedPayload,
+  Flashcard,
   Folder,
   Notebook,
   NotebookMode,
@@ -509,6 +518,7 @@ export class NotesRepository {
     const pageOrder = createdPages.map((p) => p.id);
     const normalizedTags = normalizeTagList(params.tags);
     const searchSnippet = buildSearchSnippetFromPages(createdPages, false);
+    const linkedNotebookIds = extractLinkedNotebookIdsFromPages(createdPages, false);
 
     const notebook: Notebook = {
       id: notebookId,
@@ -522,6 +532,7 @@ export class NotesRepository {
       lastOpenedPageId: firstPage.id,
       ...(params.pinned ? { pinned: true } : {}),
       ...(normalizedTags.length > 0 ? { tags: normalizedTags } : {}),
+      ...(linkedNotebookIds.length > 0 ? { linkedNotebookIds } : {}),
       searchSnippet,
       createdAt: now,
       updatedAt: now,
@@ -818,13 +829,36 @@ export class NotesRepository {
   }
 
   async permanentlyDeleteTrashedNotebook(notebookId: string): Promise<void> {
-    await this.database.trashedNotebooks.delete(notebookId);
+    await this.database.transaction(
+      'rw',
+      this.database.trashedNotebooks,
+      this.database.flashcards,
+      this.database.audioClips,
+      async () => {
+        await this.database.flashcards.where('notebookId').equals(notebookId).delete();
+        await this.database.audioClips.where('notebookId').equals(notebookId).delete();
+        await this.database.trashedNotebooks.delete(notebookId);
+      },
+    );
   }
 
   async emptyTrash(): Promise<number> {
-    const count = await this.database.trashedNotebooks.count();
-    await this.database.trashedNotebooks.clear();
-    return count;
+    const items = await this.database.trashedNotebooks.toArray();
+    const ids = items.map((t) => t.id);
+    await this.database.transaction(
+      'rw',
+      this.database.trashedNotebooks,
+      this.database.flashcards,
+      this.database.audioClips,
+      async () => {
+        if (ids.length > 0) {
+          await this.database.flashcards.where('notebookId').anyOf(ids).delete();
+          await this.database.audioClips.where('notebookId').anyOf(ids).delete();
+        }
+        await this.database.trashedNotebooks.clear();
+      },
+    );
+    return items.length;
   }
 
   async getLockedNotebookCount(): Promise<number> {
@@ -910,6 +944,7 @@ export class NotesRepository {
         await this.database.notebooks.update(notebookId, {
           isLocked: true,
           searchSnippet: '',
+          linkedNotebookIds: [],
           updatedAt: now,
         });
       },
@@ -1022,10 +1057,12 @@ export class NotesRepository {
         const orderMap = new Map(notebook.pageOrder.map((pid, idx) => [pid, idx]));
         restoredPages.sort((a, b) => (orderMap.get(a.id) ?? 999999) - (orderMap.get(b.id) ?? 999999));
         const searchSnippet = buildSearchSnippetFromPages(restoredPages, false);
+        const linkedNotebookIds = extractLinkedNotebookIdsFromPages(restoredPages, false);
 
         await this.database.notebooks.update(notebookId, {
           isLocked: false,
           searchSnippet,
+          linkedNotebookIds,
           updatedAt: now,
         });
       },
@@ -1703,17 +1740,21 @@ export class NotesRepository {
     await this.database.transaction('rw', this.database.notebooks, this.database.pages, async () => {
       await this.database.pages.update(pageId, patch);
       let searchSnippet: string | undefined;
+      let linkedNotebookIds: string[] | undefined;
       if (notebook?.isLocked) {
         searchSnippet = '';
+        linkedNotebookIds = [];
       } else if (notebook) {
         const allPages = await this.database.pages.where('notebookId').equals(notebookId).toArray();
         const orderMap = new Map(notebook.pageOrder.map((pid, idx) => [pid, idx]));
         allPages.sort((a, b) => (orderMap.get(a.id) ?? 999999) - (orderMap.get(b.id) ?? 999999));
         searchSnippet = buildSearchSnippetFromPages(allPages, false);
+        linkedNotebookIds = extractLinkedNotebookIdsFromPages(allPages, false);
       }
       await this.database.notebooks.update(notebookId, {
         updatedAt: now,
         ...(searchSnippet !== undefined ? { searchSnippet } : {}),
+        ...(linkedNotebookIds !== undefined ? { linkedNotebookIds } : {}),
       });
     });
   }
@@ -2301,6 +2342,147 @@ export class NotesRepository {
       trashedNotebookCount,
       estimatedBytes,
     };
+  }
+
+  // =========================================================================
+  // Active Study & Knowledge Links (Backlinks, Flashcards SM-2, Audio Clips)
+  // =========================================================================
+
+  async getIncomingBacklinks(targetNotebookId: string): Promise<Notebook[]> {
+    const referencing = await this.database.notebooks
+      .where('linkedNotebookIds')
+      .equals(targetNotebookId)
+      .toArray();
+    return referencing
+      .filter((nb) => !nb.isLocked && nb.id !== targetNotebookId)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async getAllFlashcards(notebookId?: string): Promise<Flashcard[]> {
+    const items = notebookId
+      ? await this.database.flashcards.where('notebookId').equals(notebookId).toArray()
+      : await this.database.flashcards.toArray();
+    return items.sort((a, b) => a.dueAt - b.dueAt);
+  }
+
+  async createFlashcards(inputs: CreateFlashcardInput[]): Promise<Flashcard[]> {
+    const now = Date.now();
+    const created: Flashcard[] = [];
+    for (let i = 0; i < inputs.length; i += 1) {
+      const item = inputs[i];
+      const front = item.front.trim();
+      const back = item.back.trim();
+      if (!front) continue;
+      created.push({
+        id: createId(),
+        notebookId: item.notebookId,
+        pageId: item.pageId ?? null,
+        kind: item.kind ?? 'basic',
+        front,
+        back: back || (item.kind === 'image-occlusion' ? 'Revealed Occlusion Diagram' : ''),
+        ...(item.imageDataUrl ? { imageDataUrl: item.imageDataUrl } : {}),
+        ...(item.masks ? { masks: item.masks.map((m) => ({ ...m })) } : {}),
+        intervalDays: 0,
+        easeFactor: 2.5,
+        repetitions: 0,
+        lapses: 0,
+        dueAt: now,
+        createdAt: now + i,
+        updatedAt: now + i,
+      });
+    }
+    if (created.length > 0) {
+      await this.database.flashcards.bulkAdd(created);
+    }
+    return created;
+  }
+
+  async updateFlashcard(
+    id: string,
+    patch: Partial<Pick<Flashcard, 'front' | 'back' | 'masks'>>,
+  ): Promise<void> {
+    await this.database.flashcards.update(id, {
+      ...patch,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async reviewFlashcard(id: string, rating: FlashcardRating, now = Date.now()): Promise<Flashcard | null> {
+    const card = await this.database.flashcards.get(id);
+    if (!card) return null;
+    const sm2 = reviewFlashcardSm2(card, rating, now);
+    const updated: Flashcard = {
+      ...card,
+      ...sm2,
+      updatedAt: now,
+    };
+    await this.database.flashcards.update(id, {
+      ...sm2,
+      updatedAt: now,
+    });
+    return updated;
+  }
+
+  async deleteFlashcard(id: string): Promise<void> {
+    await this.database.flashcards.delete(id);
+  }
+
+  async getAudioClipsForNotebook(notebookId: string): Promise<AudioNoteClip[]> {
+    const nb = await this.database.notebooks.get(notebookId);
+    if (nb?.isLocked) return [];
+    const clips = await this.database.audioClips
+      .where('notebookId')
+      .equals(notebookId)
+      .toArray();
+    return clips.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async createAudioClip(params: {
+    notebookId: string;
+    pageId?: string | null;
+    title: string;
+    mimeType: string;
+    durationSec: number;
+    audioData: ArrayBuffer;
+    bookmarks?: AudioNoteBookmark[];
+  }): Promise<AudioNoteClip> {
+    const nb = await this.database.notebooks.get(params.notebookId);
+    if (nb?.isLocked) {
+      throw new Error('Audio lecture clips are disabled on Vault-locked notebooks for privacy.');
+    }
+    const now = Date.now();
+    const clip: AudioNoteClip = {
+      id: createId(),
+      notebookId: params.notebookId,
+      pageId: params.pageId ?? null,
+      title: params.title.trim() || 'Lecture Recording',
+      mimeType: params.mimeType || 'audio/webm',
+      durationSec: Math.max(0, params.durationSec || 0),
+      audioData: params.audioData,
+      bookmarks: (params.bookmarks ?? []).map((b) => ({ ...b })),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.database.audioClips.add(clip);
+    return clip;
+  }
+
+  async updateAudioClipBookmarks(clipId: string, bookmarks: AudioNoteBookmark[]): Promise<void> {
+    await this.database.audioClips.update(clipId, {
+      bookmarks: [...bookmarks].sort((a, b) => a.timeSec - b.timeSec),
+      updatedAt: Date.now(),
+    });
+  }
+
+  async renameAudioClip(clipId: string, title: string): Promise<void> {
+    await this.database.audioClips.update(clipId, {
+      title: title.trim() || 'Lecture Recording',
+      updatedAt: Date.now(),
+    });
+  }
+
+  async deleteAudioClip(clipId: string): Promise<void> {
+    await this.database.audioClips.delete(clipId);
   }
 }
 

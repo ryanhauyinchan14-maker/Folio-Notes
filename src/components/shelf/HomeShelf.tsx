@@ -8,6 +8,7 @@ import {
   FileUp,
   Folder as FolderIcon,
   FolderPlus,
+  GraduationCap,
   Home,
   Layers,
   Lock,
@@ -67,6 +68,7 @@ import { hasVaultSetup } from '../../utils/vaultCrypto';
 import { PaperShaderBackdrop } from '../common/PaperShaderBackdrop';
 import { CommandPaletteModal } from '../modals/CommandPaletteModal';
 import { ExportModal } from '../modals/ExportModal';
+import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
 import { FolderModal } from '../modals/FolderModal';
 import { NotebookModal } from '../modals/NotebookModal';
 import { SettingsModal } from '../modals/SettingsModal';
@@ -94,6 +96,7 @@ export const HomeShelf: React.FC = () => {
   const notebooks = useAppStore((s) => s.notebooks);
   const breadcrumbs = useAppStore((s) => s.breadcrumbs);
   const customTemplates = useAppStore((s) => s.customTemplates);
+  const dueFlashcardCount = useAppStore((s) => s.dueFlashcardCount);
   const shelfLoading = useAppStore((s) => s.shelfLoading);
   const heroHeadline = useAppStore((s) => s.heroHeadline);
   const defaultSlideSizePreset = useAppStore((s) => s.defaultSlideSizePreset);
@@ -132,6 +135,7 @@ export const HomeShelf: React.FC = () => {
   const [editingNotebook, setEditingNotebook] = useState<Notebook | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [confirmEmptyShelfTrash, setConfirmEmptyShelfTrash] = useState(false);
@@ -1042,6 +1046,29 @@ export const HomeShelf: React.FC = () => {
           </button>
         )}
 
+        {/* Active Study Flashcards */}
+        <button
+          type="button"
+          title="Flashcards & Image Occlusion Studio"
+          aria-label="Open Flashcards Studio"
+          data-testid="rail-nav-study"
+          onClick={() => setFlashcardsOpen(true)}
+          className="folio-press relative z-10 flex flex-col items-center justify-center rounded-xl px-2.5 py-1.5 text-[var(--navy-900)]/85 drop-shadow-[0_1px_1px_rgba(255,255,255,0.65)] hover:bg-white/70 hover:text-[var(--navy-900)] md:h-11 md:w-11 md:px-0 md:py-0"
+        >
+          <span className="relative">
+            <GraduationCap className="h-4.5 w-4.5 text-[var(--crimson-500)]" />
+            {dueFlashcardCount > 0 && (
+              <span
+                data-testid="rail-study-due-badge"
+                className="absolute -right-2 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--crimson-500)] px-1 text-[9px] font-bold text-white"
+              >
+                {dueFlashcardCount > 99 ? '99+' : dueFlashcardCount}
+              </span>
+            )}
+          </span>
+          <span className="mt-0.5 text-[9px] font-semibold md:hidden">Study</span>
+        </button>
+
         {/* Settings */}
         <button
           type="button"
@@ -1822,7 +1849,13 @@ export const HomeShelf: React.FC = () => {
           setFolderModalOpen(true);
         }}
         onOpenTemplates={() => setTemplatesOpen(true)}
+        onOpenFlashcards={() => setFlashcardsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <FlashcardsStudioModal
+        open={flashcardsOpen}
+        onClose={() => setFlashcardsOpen(false)}
       />
       <FolderModal
         open={folderModalOpen}

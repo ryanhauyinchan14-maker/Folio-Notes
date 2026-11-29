@@ -2,7 +2,9 @@ import Dexie, { type EntityTable } from 'dexie';
 import { COVER_PRESETS } from '../constants/covers';
 import { DEFAULT_PAPER_CONFIG } from '../constants/papers';
 import type {
+  AudioNoteClip,
   CustomFontRecord,
+  Flashcard,
   Folder,
   Notebook,
   Page,
@@ -20,6 +22,8 @@ export class GoodNotesDatabase extends Dexie {
   pdfAssets!: EntityTable<PdfAsset, 'id'>;
   trashedNotebooks!: EntityTable<TrashedNotebookRecord, 'id'>;
   customFonts!: EntityTable<CustomFontRecord, 'id'>;
+  flashcards!: EntityTable<Flashcard, 'id'>;
+  audioClips!: EntityTable<AudioNoteClip, 'id'>;
 
   constructor(dbName = 'goodnotes-local-db') {
     super(dbName);
@@ -76,6 +80,18 @@ export class GoodNotesDatabase extends Dexie {
       pdfAssets: 'id, notebookId, createdAt',
       trashedNotebooks: 'id, deletedAt, expiresAt',
       customFonts: 'id, name, createdAt',
+    });
+
+    this.version(7).stores({
+      folders: 'id, parentId, name, updatedAt',
+      notebooks: 'id, folderId, mode, pinned, *tags, *linkedNotebookIds, title, updatedAt',
+      pages: 'id, notebookId, updatedAt',
+      templates: 'id, category, name, updatedAt',
+      pdfAssets: 'id, notebookId, createdAt',
+      trashedNotebooks: 'id, deletedAt, expiresAt',
+      customFonts: 'id, name, createdAt',
+      flashcards: 'id, notebookId, kind, dueAt, updatedAt',
+      audioClips: 'id, notebookId, pageId, createdAt',
     });
 
     // Runs strictly once on initial database creation.

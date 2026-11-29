@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Columns2,
   FileText,
+  Link2,
   Lock,
   Palette,
   Presentation,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../db/database';
+import { repository } from '../../db/repository';
 import { useAppStore } from '../../store/useAppStore';
 import { getWorkspaceCategory, type Notebook, type NotebookMode, type WorkspaceCategory } from '../../types/notes';
 import { getTagColorStyle } from '../../utils/studioTags';
@@ -39,6 +41,7 @@ export const SplitWorkspacePickerModal: React.FC<SplitWorkspacePickerModalProps>
   const openOrCreateCompanionSplit = useAppStore((s) => s.openOrCreateCompanionSplit);
 
   const [allNotebooks, setAllNotebooks] = useState<Notebook[]>(storeNotebooks);
+  const [backlinks, setBacklinks] = useState<Notebook[]>([]);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | WorkspaceCategory>('all');
   const [unlockTarget, setUnlockTarget] = useState<Notebook | null>(null);
@@ -55,6 +58,13 @@ export const SplitWorkspacePickerModal: React.FC<SplitWorkspacePickerModalProps>
     setUnlockError(null);
     setBusy(false);
     setAllNotebooks(storeNotebooks);
+    setBacklinks([]);
+    if (activeNotebook) {
+      void repository
+        .getIncomingBacklinks(activeNotebook.id)
+        .then(setBacklinks)
+        .catch(() => setBacklinks([]));
+    }
     void db.notebooks
       .toArray()
       .then((items) => {
@@ -292,6 +302,31 @@ export const SplitWorkspacePickerModal: React.FC<SplitWorkspacePickerModalProps>
 
             {/* Candidate List */}
             <div className="custom-scrollbar min-h-0 flex-1 space-y-1 overflow-y-auto px-5 py-3">
+              {backlinks.length > 0 && !query.trim() && (
+                <div
+                  data-testid="split-picker-backlinks"
+                  className="mb-2.5 rounded-xl border border-[var(--crimson-500)]/25 bg-[var(--surface-tint)]/65 p-2.5"
+                >
+                  <div className="folio-section-label mb-1.5 flex items-center gap-1.5">
+                    <Link2 className="h-3 w-3 text-[var(--crimson-500)]" />
+                    <span>Linked References ({backlinks.length})</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {backlinks.map((refNb) => (
+                      <button
+                        key={refNb.id}
+                        type="button"
+                        data-testid={`split-backlink-chip-${refNb.id}`}
+                        onClick={() => void handleSelectExisting(refNb)}
+                        className="folio-btn-secondary folio-press inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold"
+                      >
+                        <Link2 className="h-3 w-3 text-[var(--crimson-500)]" />
+                        <span>{refNb.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {candidates.length === 0 ? (
                 <div className="py-10 text-center text-xs font-medium text-[var(--navy-600)]">
                   No other studio items match &ldquo;{query.trim()}&rdquo;. Create a companion above!

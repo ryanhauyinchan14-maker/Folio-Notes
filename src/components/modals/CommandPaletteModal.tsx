@@ -6,6 +6,7 @@ import {
   FileUp,
   Folder as FolderIcon,
   FolderPlus,
+  GraduationCap,
   Layers,
   Lock,
   Palette,
@@ -69,6 +70,7 @@ interface CommandPaletteModalProps {
   onImportFolio: () => void;
   onNewFolder: () => void;
   onOpenTemplates: () => void;
+  onOpenFlashcards?: () => void;
   onOpenSettings: () => void;
 }
 
@@ -103,6 +105,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onImportFolio,
   onNewFolder,
   onOpenTemplates,
+  onOpenFlashcards,
   onOpenSettings,
 }) => {
   const [query, setQuery] = useState('');
@@ -173,6 +176,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <Layers className="h-4 w-4" />,
         run: onOpenTemplates,
       },
+      ...(onOpenFlashcards
+        ? [
+            {
+              id: 'act-flashcards',
+              group: 'Actions' as const,
+              title: 'Open Flashcards & Image Occlusion Studio',
+              subtitle: 'Review due SM-2 spaced repetition cards or occlude diagrams',
+              badge: 'Study',
+              icon: <GraduationCap className="h-4 w-4 text-[var(--crimson-500)]" />,
+              run: onOpenFlashcards,
+            },
+          ]
+        : []),
       {
         id: 'act-import-pdf',
         group: 'Actions',
@@ -346,6 +362,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onNewWhiteboard,
     onImportPdf,
     onOpenTemplates,
+    onOpenFlashcards,
     onNewFolder,
     onImportFolio,
     onOpenSettings,

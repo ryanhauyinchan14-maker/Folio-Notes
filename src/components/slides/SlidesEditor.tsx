@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Columns2,
   Download,
+  GraduationCap,
   Maximize2,
   Play,
   Presentation,
@@ -22,6 +23,7 @@ import {
   type SlideLayoutId,
 } from '../../slides/slideLayouts';
 import { useAppStore } from '../../store/useAppStore';
+import { generateFlashcardsFromSlides } from '../../study/flashcardsEngine';
 import type {
   SlideBackground,
   SlideData,
@@ -36,6 +38,7 @@ import {
 import { createId } from '../../utils/id';
 import { isSupportedImageFile, processUploadedImage } from '../../utils/imageImport';
 import { resolveDeskBackdropProps } from '../../utils/settings';
+import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
 import { InsertSketchModal } from '../modals/InsertSketchModal';
 import { SettingsModal } from '../modals/SettingsModal';
 import { SplitWorkspacePickerModal } from '../modals/SplitWorkspacePickerModal';
@@ -88,6 +91,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   const deletePage = useAppStore((s) => s.deletePage);
   const reorderPages = useAppStore((s) => s.reorderPages);
   const resizeActiveSlideDeck = useAppStore((s) => s.resizeActiveSlideDeck);
+  const createFlashcards = useAppStore((s) => s.createFlashcards);
 
   const activeIndex = useMemo(() => {
     const idx = pages.findIndex((p) => p.id === activePageId);
@@ -111,6 +115,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [splitPickerOpen, setSplitPickerOpen] = useState(false);
   const [sketchModalOpen, setSketchModalOpen] = useState(false);
+  const [flashcardsOpen, setFlashcardsOpen] = useState(false);
   const [drawMode, setDrawMode] = useState(false);
   const [drawColor, setDrawColor] = useState('#FD6E88');
   const [drawSize, setDrawSize] = useState(6);
@@ -542,6 +547,23 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
                 >
                   Folio Backup (.folio.json)
                 </button>
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  data-testid="slides-generate-flashcards-btn"
+                  onClick={() => {
+                    if (!activeNotebook) return;
+                    setExportOpen(false);
+                    const cards = generateFlashcardsFromSlides(activeNotebook.id, pages);
+                    void (cards.length > 0 ? createFlashcards(cards) : Promise.resolve([])).then(
+                      () => setFlashcardsOpen(true),
+                    );
+                  }}
+                  className="folio-press flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[var(--crimson-500)] hover:bg-[var(--surface-tint)]"
+                >
+                  <GraduationCap className="h-3.5 w-3.5 shrink-0" />
+                  <span>Generate Flashcards</span>
+                </button>
               </div>
             )}
           </div>
@@ -781,6 +803,13 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
           setSelectedIds([el.id]);
         }}
         onClose={() => setSketchModalOpen(false)}
+      />
+
+      <FlashcardsStudioModal
+        open={flashcardsOpen}
+        initialTab="review"
+        scopeNotebookId={activeNotebook?.id ?? null}
+        onClose={() => setFlashcardsOpen(false)}
       />
     </div>
   );

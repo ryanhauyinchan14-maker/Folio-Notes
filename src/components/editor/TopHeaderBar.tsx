@@ -10,10 +10,12 @@ import {
   FilePlus2,
   FileUp,
   FlipHorizontal2,
+  GraduationCap,
   HelpCircle,
   Layers,
   LayoutGrid,
   Lock,
+  Mic,
   Paintbrush,
   PanelLeft,
   Printer,
@@ -44,6 +46,9 @@ interface TopHeaderBarProps {
   onOpenTemplatePicker: () => void;
   onImportPdfPages: () => void;
   onOpenSplitPicker?: () => void;
+  audioOpen?: boolean;
+  onToggleAudio?: () => void;
+  onOpenCreateOcclusion?: () => void;
   onOpenCustomizePaper: () => void;
   onOpenSaveTemplate: () => void;
   onOpenExport: () => void;
@@ -65,6 +70,9 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   onOpenTemplatePicker,
   onImportPdfPages,
   onOpenSplitPicker,
+  audioOpen = false,
+  onToggleAudio,
+  onOpenCreateOcclusion,
   onOpenCustomizePaper,
   onOpenSaveTemplate,
   onOpenExport,
@@ -245,6 +253,20 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
                 >
                   <BookmarkPlus className="h-3.5 w-3.5 text-[var(--state-warning)]" />
                   <span>Save Page as Template…</span>
+                </button>
+              )}
+              {onOpenCreateOcclusion && (
+                <button
+                  type="button"
+                  data-testid="page-menu-occlusion-card-btn"
+                  onClick={() => {
+                    setPageMenuOpen(false);
+                    onOpenCreateOcclusion();
+                  }}
+                  className="folio-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+                >
+                  <GraduationCap className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+                  <span>Create Image Occlusion Card…</span>
                 </button>
               )}
               {!isWhiteboard && (
@@ -494,6 +516,25 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
               />
             </button>
           </div>
+        )}
+
+        {onToggleAudio && (
+          <button
+            type="button"
+            data-testid="canvas-audio-btn"
+            title="Audio Lecture Notes"
+            aria-label="Audio Lecture Notes"
+            aria-pressed={audioOpen}
+            onClick={onToggleAudio}
+            className={`folio-press inline-flex h-8 items-center gap-1 rounded-xl border px-2 text-xs font-semibold ${
+              audioOpen
+                ? 'folio-glass-active'
+                : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)]/90 text-[var(--navy-900)] hover:bg-[var(--surface-tint)]'
+            }`}
+          >
+            <Mic className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+            <span className="hidden xl:inline">Audio</span>
+          </button>
         )}
 
         {onToggleAiSidebar && (

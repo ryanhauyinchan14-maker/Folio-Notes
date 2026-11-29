@@ -26,12 +26,14 @@ import {
 import { isPdfFile } from '../../utils/pdfEngine';
 import { CustomizePaperModal } from '../modals/CustomizePaperModal';
 import { ExportModal } from '../modals/ExportModal';
+import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
 import { KeyboardShortcutsModal } from '../modals/KeyboardShortcutsModal';
 import { PrintPreviewModal } from '../modals/PrintPreviewModal';
 import { SaveTemplateModal } from '../modals/SaveTemplateModal';
 import { SettingsModal, type SettingsTabId } from '../modals/SettingsModal';
 import { SplitWorkspacePickerModal } from '../modals/SplitWorkspacePickerModal';
 import { TemplatePickerModal } from '../modals/TemplatePickerModal';
+import { AudioNotesPopover } from '../studio/AudioNotesPopover';
 import type { SnapshotCropRect } from '../../ai/pageSnapshot';
 import { classifyAiError } from '../../ai/aiClient';
 import { cleanHandwritingStrokesWithAi } from '../../ai/handwritingAi';
@@ -167,6 +169,8 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [splitPickerOpen, setSplitPickerOpen] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [occlusionModalOpen, setOcclusionModalOpen] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [rightClickLassoActive, setRightClickLassoActive] = useState(false);
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
@@ -1941,6 +1945,9 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
                 onOpenTemplatePicker={() => setTemplatePickerOpen(true)}
                 onImportPdfPages={() => pdfFileInputRef.current?.click()}
                 onOpenSplitPicker={() => setSplitPickerOpen(true)}
+                audioOpen={audioOpen}
+                onToggleAudio={() => setAudioOpen((o) => !o)}
+                onOpenCreateOcclusion={() => setOcclusionModalOpen(true)}
                 onOpenCustomizePaper={() => setCustomizeOpen(true)}
                 onOpenSaveTemplate={() => setSaveTemplateOpen(true)}
                 onOpenExport={openExportModal}
@@ -2358,6 +2365,21 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
       <SplitWorkspacePickerModal
         open={splitPickerOpen}
         onClose={() => setSplitPickerOpen(false)}
+      />
+
+      <AudioNotesPopover
+        open={audioOpen}
+        notebook={activeNotebook}
+        activePageId={activePage?.id ?? null}
+        onClose={() => setAudioOpen(false)}
+      />
+
+      <FlashcardsStudioModal
+        open={occlusionModalOpen}
+        initialTab="create"
+        initialKind="image-occlusion"
+        scopeNotebookId={activeNotebook.id}
+        onClose={() => setOcclusionModalOpen(false)}
       />
     </div>
   );
