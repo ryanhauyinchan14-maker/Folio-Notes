@@ -199,6 +199,9 @@ export interface Notebook {
   pageOrder: string[];
   lastOpenedPageId: string | null;
   isLocked?: boolean;
+  pinned?: boolean;
+  tags?: string[];
+  searchSnippet?: string;
   createdAt: number;
   updatedAt: number;
 }

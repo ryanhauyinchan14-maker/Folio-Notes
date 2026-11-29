@@ -4,6 +4,7 @@ import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  Columns2,
   Download,
   FilePlus,
   FilePlus2,
@@ -42,6 +43,7 @@ interface TopHeaderBarProps {
   onQuickAddPage: () => void;
   onOpenTemplatePicker: () => void;
   onImportPdfPages: () => void;
+  onOpenSplitPicker?: () => void;
   onOpenCustomizePaper: () => void;
   onOpenSaveTemplate: () => void;
   onOpenExport: () => void;
@@ -62,6 +64,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   onQuickAddPage,
   onOpenTemplatePicker,
   onImportPdfPages,
+  onOpenSplitPicker,
   onOpenCustomizePaper,
   onOpenSaveTemplate,
   onOpenExport,
@@ -344,6 +347,25 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
                 className="h-1.5 w-1.5 rounded-full bg-[var(--crimson-500)]"
               />
             )}
+          </button>
+        )}
+
+        {onOpenSplitPicker && (
+          <button
+            type="button"
+            data-testid="open-split-view-btn"
+            title="Open or switch Side-by-Side Split View"
+            aria-label="Open Split View"
+            aria-pressed={hasSplitPane}
+            onClick={onOpenSplitPicker}
+            className={`folio-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-2 text-xs font-semibold ${
+              hasSplitPane
+                ? 'folio-glass-active'
+                : 'text-[var(--navy-600)] hover:bg-[var(--surface-tint)] hover:text-[var(--navy-900)]'
+            }`}
+          >
+            <Columns2 className="h-4 w-4" />
+            <span className="hidden md:inline">Split</span>
           </button>
         )}
       </div>

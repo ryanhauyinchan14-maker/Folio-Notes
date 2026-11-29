@@ -8,6 +8,7 @@ import {
   createStarterSlideData,
   resolveSlidePaperConfig,
 } from '../slides/slidePresets';
+import { buildSearchSnippetFromPages, normalizeTagList } from '../utils/studioTags';
 import type {
   CoverConfig,
   DrawingLayer,
@@ -419,6 +420,8 @@ export class NotesRepository {
     initialImages?: PageImage[];
     initialNoteData?: NoteDocumentData;
     initialSlides?: SlideData[];
+    pinned?: boolean;
+    tags?: string[];
   }): Promise<{ notebook: Notebook; firstPage: Page }> {
     const now = Date.now();
     const notebookId = createId();
@@ -504,6 +507,8 @@ export class NotesRepository {
 
     const firstPage = createdPages[0];
     const pageOrder = createdPages.map((p) => p.id);
+    const normalizedTags = normalizeTagList(params.tags);
+    const searchSnippet = buildSearchSnippetFromPages(createdPages, false);
 
     const notebook: Notebook = {
       id: notebookId,
@@ -515,6 +520,9 @@ export class NotesRepository {
       defaultPaper: clonePaper(paper),
       pageOrder,
       lastOpenedPageId: firstPage.id,
+      ...(params.pinned ? { pinned: true } : {}),
+      ...(normalizedTags.length > 0 ? { tags: normalizedTags } : {}),
+      searchSnippet,
       createdAt: now,
       updatedAt: now,
     };
@@ -536,14 +544,69 @@ export class NotesRepository {
     patch: Partial<
       Pick<
         Notebook,
-        'title' | 'folderId' | 'cover' | 'defaultPaper' | 'lastOpenedPageId' | 'slideSizePreset'
+        | 'title'
+        | 'folderId'
+        | 'cover'
+        | 'defaultPaper'
+        | 'lastOpenedPageId'
+        | 'slideSizePreset'
+        | 'pinned'
+        | 'tags'
       >
     >,
   ): Promise<void> {
+    const nextPatch = { ...patch };
+    if (patch.tags !== undefined) {
+      nextPatch.tags = normalizeTagList(patch.tags);
+    }
     await this.database.notebooks.update(id, {
-      ...patch,
+      ...nextPatch,
       updatedAt: Date.now(),
     });
+  }
+
+  async togglePinNotebook(id: string): Promise<boolean> {
+    const nb = await this.database.notebooks.get(id);
+    if (!nb) return false;
+    const nextPinned = !nb.pinned;
+    await this.database.notebooks.update(id, {
+      pinned: nextPinned,
+    });
+    return nextPinned;
+  }
+
+  async updateNotebookTags(id: string, tags: string[]): Promise<string[]> {
+    const normalized = normalizeTagList(tags);
+    await this.database.notebooks.update(id, {
+      tags: normalized,
+      updatedAt: Date.now(),
+    });
+    return normalized;
+  }
+
+  async backfillMissingSearchSnippets(): Promise<Record<string, string>> {
+    const notebooks = await this.database.notebooks.toArray();
+    const updates: Record<string, string> = {};
+
+    for (const nb of notebooks) {
+      if (nb.isLocked) {
+        // Vault guardrail: strictly ensure locked notebooks never keep plaintext search metadata
+        if (nb.searchSnippet) {
+          await this.database.notebooks.update(nb.id, { searchSnippet: '' });
+          updates[nb.id] = '';
+        }
+        continue;
+      }
+      if (nb.searchSnippet !== undefined) continue;
+      const pages = await this.database.pages.where('notebookId').equals(nb.id).toArray();
+      const orderMap = new Map(nb.pageOrder.map((pid, idx) => [pid, idx]));
+      pages.sort((a, b) => (orderMap.get(a.id) ?? 999999) - (orderMap.get(b.id) ?? 999999));
+      const snippet = buildSearchSnippetFromPages(pages, false);
+      await this.database.notebooks.update(nb.id, { searchSnippet: snippet });
+      updates[nb.id] = snippet;
+    }
+
+    return updates;
   }
 
   async duplicateNotebook(notebookId: string): Promise<Notebook | null> {
@@ -609,6 +672,10 @@ export class NotesRepository {
       });
     }
 
+    const clonedSearchSnippet = original.isLocked
+      ? ''
+      : buildSearchSnippetFromPages(newPages, false);
+
     const clonedNotebook: Notebook = {
       ...original,
       id: newNotebookId,
@@ -618,6 +685,8 @@ export class NotesRepository {
       defaultPaper: clonePaper(original.defaultPaper),
       pageOrder: newOrder,
       lastOpenedPageId: newOrder[0] ?? null,
+      pinned: false,
+      searchSnippet: clonedSearchSnippet,
       createdAt: now,
       updatedAt: now,
     };
@@ -840,6 +909,7 @@ export class NotesRepository {
         }
         await this.database.notebooks.update(notebookId, {
           isLocked: true,
+          searchSnippet: '',
           updatedAt: now,
         });
       },
@@ -937,8 +1007,25 @@ export class NotesRepository {
             encryptedData: null,
           });
         }
+        const restoredPages = decryptedUpdates.map((item) => ({
+          id: item.pageId,
+          notebookId,
+          paper: notebook.defaultPaper,
+          strokes: item.strokes,
+          textboxes: item.textboxes,
+          images: item.images,
+          noteData: item.noteData,
+          slideData: item.slideData,
+          createdAt: now,
+          updatedAt: now,
+        })) as Page[];
+        const orderMap = new Map(notebook.pageOrder.map((pid, idx) => [pid, idx]));
+        restoredPages.sort((a, b) => (orderMap.get(a.id) ?? 999999) - (orderMap.get(b.id) ?? 999999));
+        const searchSnippet = buildSearchSnippetFromPages(restoredPages, false);
+
         await this.database.notebooks.update(notebookId, {
           isLocked: false,
+          searchSnippet,
           updatedAt: now,
         });
       },
@@ -1606,6 +1693,31 @@ export class NotesRepository {
     });
   }
 
+  private async persistPagePatchWithSearchSnippet(
+    notebookId: string,
+    pageId: string,
+    patch: Partial<Page>,
+    now: number,
+    notebook?: Notebook,
+  ): Promise<void> {
+    await this.database.transaction('rw', this.database.notebooks, this.database.pages, async () => {
+      await this.database.pages.update(pageId, patch);
+      let searchSnippet: string | undefined;
+      if (notebook?.isLocked) {
+        searchSnippet = '';
+      } else if (notebook) {
+        const allPages = await this.database.pages.where('notebookId').equals(notebookId).toArray();
+        const orderMap = new Map(notebook.pageOrder.map((pid, idx) => [pid, idx]));
+        allPages.sort((a, b) => (orderMap.get(a.id) ?? 999999) - (orderMap.get(b.id) ?? 999999));
+        searchSnippet = buildSearchSnippetFromPages(allPages, false);
+      }
+      await this.database.notebooks.update(notebookId, {
+        updatedAt: now,
+        ...(searchSnippet !== undefined ? { searchSnippet } : {}),
+      });
+    });
+  }
+
   async saveNoteDocument(
     notebookId: string,
     pageId: string,
@@ -1639,10 +1751,7 @@ export class NotesRepository {
       };
     }
 
-    await this.database.transaction('rw', this.database.notebooks, this.database.pages, async () => {
-      await this.database.pages.update(pageId, patch);
-      await this.database.notebooks.update(notebookId, { updatedAt: now });
-    });
+    await this.persistPagePatchWithSearchSnippet(notebookId, pageId, patch, now, notebook);
   }
 
   async saveSlidePage(
@@ -1681,10 +1790,7 @@ export class NotesRepository {
       };
     }
 
-    await this.database.transaction('rw', this.database.notebooks, this.database.pages, async () => {
-      await this.database.pages.update(pageId, patch);
-      await this.database.notebooks.update(notebookId, { updatedAt: now });
-    });
+    await this.persistPagePatchWithSearchSnippet(notebookId, pageId, patch, now, notebook);
   }
 
   async savePageTextboxes(
@@ -1741,10 +1847,7 @@ export class NotesRepository {
       };
     }
 
-    await this.database.transaction('rw', this.database.notebooks, this.database.pages, async () => {
-      await this.database.pages.update(pageId, patch);
-      await this.database.notebooks.update(notebookId, { updatedAt: now });
-    });
+    await this.persistPagePatchWithSearchSnippet(notebookId, pageId, patch, now, notebook);
   }
 
   async savePagePaper(

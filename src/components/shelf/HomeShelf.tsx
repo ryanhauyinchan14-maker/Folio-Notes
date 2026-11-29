@@ -15,12 +15,15 @@ import {
   MoreVertical,
   Palette,
   Pencil,
+  Pin,
+  PinOff,
   Presentation,
   RefreshCw,
   RotateCcw,
   Search,
   Settings,
   Sparkles,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -54,6 +57,7 @@ import {
   getWorkspaceCategory,
 } from '../../types/notes';
 import { isPdfFile } from '../../utils/pdfEngine';
+import { extractMatchingExcerpt, getTagColorStyle } from '../../utils/studioTags';
 import {
   getCanInstallPwa,
   subscribePwaInstall,
@@ -96,6 +100,7 @@ export const HomeShelf: React.FC = () => {
 
   const navigateToFolder = useAppStore((s) => s.navigateToFolder);
   const openNotebook = useAppStore((s) => s.openNotebook);
+  const togglePinNotebook = useAppStore((s) => s.togglePinNotebook);
   const duplicateNotebook = useAppStore((s) => s.duplicateNotebook);
   const deleteNotebook = useAppStore((s) => s.deleteNotebook);
   const deleteFolder = useAppStore((s) => s.deleteFolder);
@@ -115,6 +120,7 @@ export const HomeShelf: React.FC = () => {
   const restartAndInstall = useUpdaterStore((s) => s.restartAndInstall);
 
   const [query, setQuery] = useState('');
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<SortMode>('updated');
   const [editingHeroHeadline, setEditingHeroHeadline] = useState(false);
   const [heroDraft, setHeroDraft] = useState(heroHeadline);
@@ -553,19 +559,181 @@ export const HomeShelf: React.FC = () => {
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
   }, [folders, query]);
 
+  const availableTags = useMemo(() => {
+    const tagMap = new Map<string, string>();
+    for (const nb of notebooks) {
+      for (const raw of nb.tags ?? []) {
+        const clean = raw.trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (!tagMap.has(lower)) tagMap.set(lower, clean);
+      }
+    }
+    return Array.from(tagMap.values()).sort((a, b) => a.localeCompare(b));
+  }, [notebooks]);
+
+  useEffect(() => {
+    if (
+      selectedTag &&
+      !availableTags.some((t) => t.toLowerCase() === selectedTag.toLowerCase())
+    ) {
+      setSelectedTag(null);
+    }
+  }, [availableTags, selectedTag]);
+
   const filteredNotebooks = useMemo(() => {
     const q = query.trim().toLowerCase();
     const byMode =
       activeWorkspaceFilter === 'all'
         ? notebooks
         : notebooks.filter((n) => getWorkspaceCategory(n.mode) === activeWorkspaceFilter);
-    const list = q ? byMode.filter((n) => n.title.toLowerCase().includes(q)) : byMode;
+    const byTag = selectedTag
+      ? byMode.filter((n) =>
+          (n.tags ?? []).some((t) => t.toLowerCase() === selectedTag.toLowerCase()),
+        )
+      : byMode;
+    const list = q
+      ? byTag.filter((n) => {
+          const matchesTitle = n.title.toLowerCase().includes(q);
+          const matchesTag = (n.tags ?? []).some((t) => t.toLowerCase().includes(q));
+          // Vault guardrail: never search or match plaintext snippets of locked notebooks
+          const matchesSnippet =
+            !n.isLocked && Boolean(n.searchSnippet?.toLowerCase().includes(q));
+          return matchesTitle || matchesTag || matchesSnippet;
+        })
+      : byTag;
     return [...list].sort((a, b) => {
       if (sortMode === 'title') return a.title.localeCompare(b.title);
       if (sortMode === 'created') return b.createdAt - a.createdAt;
       return b.updatedAt - a.updatedAt;
     });
-  }, [activeWorkspaceFilter, notebooks, query, sortMode]);
+  }, [activeWorkspaceFilter, notebooks, query, selectedTag, sortMode]);
+
+  const pinnedNotebooks = useMemo(
+    () => filteredNotebooks.filter((n) => Boolean(n.pinned)),
+    [filteredNotebooks],
+  );
+  const libraryNotebooks = useMemo(
+    () => filteredNotebooks.filter((n) => !n.pinned),
+    [filteredNotebooks],
+  );
+
+  const renderNotebookCard = (notebook: Notebook, idx: number) => {
+    const menuOpen = openMenuId === `nb-${notebook.id}`;
+    const trimmedQ = query.trim();
+    const matchExcerpt =
+      trimmedQ &&
+      !notebook.isLocked &&
+      notebook.searchSnippet?.toLowerCase().includes(trimmedQ.toLowerCase())
+        ? extractMatchingExcerpt(notebook.searchSnippet, trimmedQ)
+        : null;
+    return (
+      <BookTiltCard
+        key={notebook.id}
+        notebook={notebook}
+        index={idx}
+        relativeUpdatedLabel={formatRelativeDate(notebook.updatedAt)}
+        matchExcerpt={matchExcerpt}
+        menuOpen={menuOpen}
+        opening={openingNotebookId === notebook.id}
+        onOpen={handleNotebookCardClick}
+        onToggleMenu={handleToggleNotebookMenu}
+        onSelectTag={(tag) =>
+          setSelectedTag((prev) => (prev?.toLowerCase() === tag.toLowerCase() ? null : tag))
+        }
+        menuNode={
+          menuOpen ? (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="folio-popover absolute bottom-10 right-0 z-50 w-48 rounded-xl p-1.5"
+            >
+              <button
+                type="button"
+                data-testid="notebook-card-pin-btn"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  void togglePinNotebook(notebook.id);
+                }}
+                className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+              >
+                {notebook.pinned ? (
+                  <>
+                    <PinOff className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+                    Unpin from Top
+                  </>
+                ) : (
+                  <>
+                    <Pin className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+                    Pin to Top
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleLockActionFromMenu(notebook)}
+                className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+              >
+                {notebook.isLocked ? (
+                  <>
+                    <LockOpen className="h-3.5 w-3.5 text-[var(--state-warning)]" />
+                    Unlock / Remove Lock
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-3.5 w-3.5 text-[var(--navy-600)]" />
+                    Lock Notebook
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenuId(null);
+                  setEditingNotebook(notebook);
+                  setNotebookModalOpen(true);
+                }}
+                className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                Edit Cover / Tags / Move
+              </button>
+              <button
+                type="button"
+                data-testid="notebook-card-export-btn"
+                onClick={() => void handleExportFromMenu(notebook)}
+                className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+              >
+                <Download className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+                {notebook.isLocked ? 'Unlock & Export…' : 'Export…'}
+              </button>
+              {!notebook.isLocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenuId(null);
+                    void duplicateNotebook(notebook.id);
+                  }}
+                  className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Duplicate
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="notebook-card-delete-btn"
+                onClick={() => handleDeleteNotebookFromMenu(notebook)}
+                className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--state-danger-text)] hover:bg-[var(--state-danger-bg)]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {notebook.isLocked ? 'Unlock & Delete…' : 'Delete Notebook'}
+              </button>
+            </div>
+          ) : null
+        }
+      />
+    );
+  };
 
   const filteredTrashedNotebooks = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -1325,17 +1493,77 @@ export const HomeShelf: React.FC = () => {
                 </section>
               )}
 
+              {/* Tag Filter Bar (shown whenever at least 1 item in shelf carries tags) */}
+              {availableTags.length > 0 && (
+                <section
+                  data-testid="shelf-tag-filter-bar"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[var(--navy-600)]">
+                    <Tag className="h-3 w-3 text-[var(--crimson-500)]" />
+                    Tags
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="shelf-tag-filter-all"
+                    aria-pressed={selectedTag === null}
+                    onClick={() => setSelectedTag(null)}
+                    className={`folio-press rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      selectedTag === null ? 'folio-glass-active' : 'folio-btn-secondary'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {availableTags.map((tag) => {
+                    const active = selectedTag?.toLowerCase() === tag.toLowerCase();
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        data-testid={`shelf-tag-filter-${tag}`}
+                        aria-pressed={active}
+                        onClick={() => setSelectedTag(active ? null : tag)}
+                        style={active ? undefined : getTagColorStyle(tag)}
+                        className={`folio-press rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                          active ? 'folio-glass-active border-transparent' : ''
+                        }`}
+                      >
+                        #{tag}
+                      </button>
+                    );
+                  })}
+                </section>
+              )}
+
+              {/* Pinned Shelf Section (only shown when ≥ 1 pinned item matches current filters) */}
+              {pinnedNotebooks.length > 0 && (
+                <section data-testid="pinned-notebooks-section">
+                  <div className="mb-3.5 flex items-center gap-2">
+                    <Pin className="h-3.5 w-3.5 fill-current text-[var(--crimson-500)]" />
+                    <h2 className="folio-section-label tabular-nums">
+                      Pinned ({pinnedNotebooks.length})
+                    </h2>
+                  </div>
+                  <div
+                    data-testid="pinned-notebooks-grid"
+                    className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+                  >
+                    {pinnedNotebooks.map((notebook, idx) => renderNotebookCard(notebook, idx))}
+                  </div>
+                </section>
+              )}
+
               {/* Grid Section Header + Mode Filter Pills */}
               <section>
                 <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
                   <h2 className="folio-section-label tabular-nums">
                     {activeWorkspaceFilter === 'drawing'
-                      ? `Canvases & Boards (${filteredNotebooks.length})`
+                      ? `Canvases & Boards (${libraryNotebooks.length})`
                       : activeWorkspaceFilter === 'notes'
-                        ? `Docs (${filteredNotebooks.length})`
+                        ? `Docs (${libraryNotebooks.length})`
                         : activeWorkspaceFilter === 'slides'
-                          ? `Slide Decks (${filteredNotebooks.length})`
-                          : `Library (${filteredNotebooks.length})`}
+                          ? `Slide Decks (${libraryNotebooks.length})`
+                          : `Library (${libraryNotebooks.length})`}
                   </h2>
 
                   <div
@@ -1373,107 +1601,30 @@ export const HomeShelf: React.FC = () => {
                     <p className="text-sm font-semibold text-[var(--navy-900)]">
                       {query.trim()
                         ? `Nothing matches "${query.trim()}"`
-                        : activeWorkspaceFilter === 'notes'
-                          ? 'No docs here yet'
-                          : activeWorkspaceFilter === 'slides'
-                            ? 'No slide decks here yet'
-                            : activeWorkspaceFilter === 'drawing'
-                              ? 'No canvases here yet'
-                              : 'No studio items in this folder yet'}
+                        : selectedTag
+                          ? `No studio items tagged #${selectedTag}`
+                          : activeWorkspaceFilter === 'notes'
+                            ? 'No docs here yet'
+                            : activeWorkspaceFilter === 'slides'
+                              ? 'No slide decks here yet'
+                              : activeWorkspaceFilter === 'drawing'
+                                ? 'No canvases here yet'
+                                : 'No studio items in this folder yet'}
                     </p>
                     <p className="mt-1 text-xs text-[var(--navy-600)]">
                       Use New Canvas, New Doc, New Slides, or Studio Templates to get started.
                     </p>
+                  </div>
+                ) : libraryNotebooks.length === 0 ? (
+                  <div className="rounded-[18px] border border-[var(--border-subtle)] bg-[var(--surface-glass)] px-4 py-5 text-center text-xs font-medium text-[var(--navy-600)]">
+                    All matching items are pinned above.
                   </div>
                 ) : (
                   <div
                     data-testid="notebooks-grid"
                     className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
                   >
-                    {filteredNotebooks.map((notebook, idx) => {
-                      const menuOpen = openMenuId === `nb-${notebook.id}`;
-                      return (
-                        <BookTiltCard
-                          key={notebook.id}
-                          notebook={notebook}
-                          index={idx}
-                          relativeUpdatedLabel={formatRelativeDate(notebook.updatedAt)}
-                          menuOpen={menuOpen}
-                          opening={openingNotebookId === notebook.id}
-                          onOpen={handleNotebookCardClick}
-                          onToggleMenu={handleToggleNotebookMenu}
-                          menuNode={
-                            menuOpen ? (
-                              <div
-                                onClick={(e) => e.stopPropagation()}
-                                className="folio-popover absolute bottom-10 right-0 z-50 w-48 rounded-xl p-1.5"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => handleLockActionFromMenu(notebook)}
-                                  className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
-                                >
-                                  {notebook.isLocked ? (
-                                    <>
-                                      <LockOpen className="h-3.5 w-3.5 text-[var(--state-warning)]" />
-                                      Unlock / Remove Lock
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Lock className="h-3.5 w-3.5 text-[var(--navy-600)]" />
-                                      Lock Notebook
-                                    </>
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setEditingNotebook(notebook);
-                                    setNotebookModalOpen(true);
-                                  }}
-                                  className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
-                                >
-                                  <Edit3 className="h-3.5 w-3.5" />
-                                  Edit Cover / Move
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="notebook-card-export-btn"
-                                  onClick={() => void handleExportFromMenu(notebook)}
-                                  className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
-                                >
-                                  <Download className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
-                                  {notebook.isLocked ? 'Unlock & Export…' : 'Export…'}
-                                </button>
-                                {!notebook.isLocked && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenMenuId(null);
-                                      void duplicateNotebook(notebook.id);
-                                    }}
-                                    className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
-                                  >
-                                    <Copy className="h-3.5 w-3.5" />
-                                    Duplicate
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  data-testid="notebook-card-delete-btn"
-                                  onClick={() => handleDeleteNotebookFromMenu(notebook)}
-                                  className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--state-danger-text)] hover:bg-[var(--state-danger-bg)]"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  {notebook.isLocked ? 'Unlock & Delete…' : 'Delete Notebook'}
-                                </button>
-                              </div>
-                            ) : null
-                          }
-                        />
-                      );
-                    })}
+                    {libraryNotebooks.map((notebook, idx) => renderNotebookCard(notebook, idx))}
                   </div>
                 )}
               </section>

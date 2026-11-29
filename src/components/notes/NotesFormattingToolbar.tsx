@@ -38,6 +38,7 @@ interface NotesFormattingToolbarProps {
   onChangePageMargins: (next: NotePageMargins) => void;
   onChangeDefaultFont: (nextFontStack: string) => void;
   onTriggerImageUpload: () => void;
+  onOpenInsertSketch?: () => void;
 }
 
 const TEXT_COLORS = ['#072D59', '#0F172A', '#FD6E88', '#DC2626', '#2563EB', '#059669', '#D97706', '#7C3AED'];
@@ -53,6 +54,7 @@ export const NotesFormattingToolbar: React.FC<NotesFormattingToolbarProps> = ({
   onChangePageMargins,
   onChangeDefaultFont,
   onTriggerImageUpload,
+  onOpenInsertSketch,
 }) => {
   const [textColorOpen, setTextColorOpen] = useState(false);
   const [highlightOpen, setHighlightOpen] = useState(false);
@@ -404,6 +406,19 @@ export const NotesFormattingToolbar: React.FC<NotesFormattingToolbarProps> = ({
         >
           <ImagePlus className="h-3.5 w-3.5" />
         </button>
+        {onOpenInsertSketch && (
+          <button
+            type="button"
+            data-testid="notes-toolbar-insert-sketch-btn"
+            title="Insert Canvas Sketch"
+            aria-label="Insert Canvas Sketch"
+            onClick={onOpenInsertSketch}
+            className="folio-press inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+          >
+            <Palette className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+            <span className="hidden xl:inline">Sketch</span>
+          </button>
+        )}
         <button
           type="button"
           title="Insert 3×3 Table"

@@ -4,13 +4,16 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  Columns2,
   Download,
   FileText,
   ListTree,
+  Presentation,
   Printer,
   Settings,
   Sparkles,
 } from 'lucide-react';
+import { COVER_PRESETS } from '../../constants/covers';
 import { createDefaultNoteDocumentData } from '../../db/repository';
 import {
   buildStandaloneNoteHtml,
@@ -20,6 +23,7 @@ import {
   noteJsonToMarkdown,
 } from '../../notes/noteExport';
 import { createNotesExtensions } from '../../notes/tiptapExtensions';
+import { convertNoteDocToSlides } from '../../slides/docToSlides';
 import { useAppStore } from '../../store/useAppStore';
 import type { NoteDocumentData, NotePageMargins, NotePageStyle } from '../../types/notes';
 import {
@@ -29,7 +33,9 @@ import {
 } from '../../utils/exportNotebook';
 import { isSupportedImageFile, processUploadedImage } from '../../utils/imageImport';
 import { resolveDeskBackdropProps } from '../../utils/settings';
+import { InsertSketchModal } from '../modals/InsertSketchModal';
 import { SettingsModal } from '../modals/SettingsModal';
+import { SplitWorkspacePickerModal } from '../modals/SplitWorkspacePickerModal';
 import { NotesAiPanel } from './NotesAiPanel';
 import { NotesFormattingToolbar } from './NotesFormattingToolbar';
 import { NotesOutlineSidebar } from './NotesOutlineSidebar';
@@ -41,15 +47,30 @@ const MARGIN_PX: Record<NotePageMargins, number> = {
   wide: 104,
 };
 
-export const NotesEditor: React.FC = () => {
-  const activeNotebook = useAppStore((s) => s.activeNotebook);
-  const pages = useAppStore((s) => s.pages);
+interface NotesEditorProps {
+  paneRole?: 'primary' | 'split';
+}
+
+export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }) => {
+  const storeActiveNotebook = useAppStore((s) => s.activeNotebook);
+  const storePages = useAppStore((s) => s.pages);
+  const splitPane = useAppStore((s) => s.splitPane);
+  const activeNotebook =
+    paneRole === 'split' ? splitPane?.notebook ?? null : storeActiveNotebook;
+  const pages = useMemo(
+    () => (paneRole === 'split' ? splitPane?.pages ?? [] : storePages),
+    [paneRole, splitPane?.pages, storePages],
+  );
+  const hasSplitPane = Boolean(splitPane);
   const saveStatus = useAppStore((s) => s.saveStatus);
   const deskBackdrop = useAppStore((s) => s.deskBackdrop);
   const deskCustomColor = useAppStore((s) => s.deskCustomColor);
   const closeNotebook = useAppStore((s) => s.closeNotebook);
   const updateNotebookMeta = useAppStore((s) => s.updateNotebookMeta);
   const saveNotePageData = useAppStore((s) => s.saveNotePageData);
+  const createNotebook = useAppStore((s) => s.createNotebook);
+  const openSplitNotebook = useAppStore((s) => s.openSplitNotebook);
+  const defaultSlideSizePreset = useAppStore((s) => s.defaultSlideSizePreset);
 
   const activePage = pages[0] ?? null;
   const initialNoteData: NoteDocumentData = useMemo(
@@ -59,11 +80,20 @@ export const NotesEditor: React.FC = () => {
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(activeNotebook?.title ?? 'Untitled Document');
-  const [outlineOpen, setOutlineOpen] = useState(true);
+  const [outlineOpen, setOutlineOpen] = useState(() => !useAppStore.getState().splitPane);
   const [aiOpen, setAiOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [splitPickerOpen, setSplitPickerOpen] = useState(false);
+  const [sketchModalOpen, setSketchModalOpen] = useState(false);
+  const [convertingSlides, setConvertingSlides] = useState(false);
   const [docZoom, setDocZoom] = useState(1);
+
+  useEffect(() => {
+    if (hasSplitPane) {
+      setOutlineOpen(false);
+    }
+  }, [hasSplitPane]);
 
   const [pageStyle, setPageStyle] = useState<NotePageStyle>(initialNoteData.pageStyle);
   const [pageMargins, setPageMargins] = useState<NotePageMargins>(initialNoteData.pageMargins);
@@ -129,7 +159,13 @@ export const NotesEditor: React.FC = () => {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
       const st = useAppStore.getState();
-      if (activePage && st.activeNotebook?.id === activeNotebook?.id && !st.activeNotebook?.isLocked) {
+      const targetNb =
+        st.activeNotebook?.id === activeNotebook?.id
+          ? st.activeNotebook
+          : st.splitPane?.notebook.id === activeNotebook?.id
+            ? st.splitPane?.notebook
+            : null;
+      if (activePage && targetNb && !targetNb.isLocked) {
         persistNow(latestDataRef.current);
       }
     }
@@ -309,6 +345,37 @@ export const NotesEditor: React.FC = () => {
     window.print?.();
   };
 
+  const handleConvertToSlides = async (openInSplit: boolean) => {
+    if (!activeNotebook || convertingSlides) return;
+    setExportOpen(false);
+    setConvertingSlides(true);
+    try {
+      flushPendingSave();
+      const { paper, slides } = convertNoteDocToSlides(
+        activeNotebook.title,
+        latestDataRef.current,
+        defaultSlideSizePreset,
+      );
+      const slidePresetCover = COVER_PRESETS[2] ?? COVER_PRESETS[0];
+      const deckTitle = `${activeNotebook.title} — Slides`;
+      const created = await createNotebook({
+        title: deckTitle,
+        mode: 'slides',
+        slideSizePreset: defaultSlideSizePreset,
+        folderId: activeNotebook.folderId,
+        cover: { ...slidePresetCover.cover },
+        paper,
+        initialSlides: slides,
+        openImmediately: !openInSplit,
+      });
+      if (openInSplit) {
+        await openSplitNotebook(created.id);
+      }
+    } finally {
+      setConvertingSlides(false);
+    }
+  };
+
   const deskAppearance = resolveDeskBackdropProps(deskBackdrop, deskCustomColor);
 
   return (
@@ -396,6 +463,22 @@ export const NotesEditor: React.FC = () => {
 
           <button
             type="button"
+            data-testid="notes-split-view-btn"
+            title="Open Side-by-Side Split View"
+            aria-pressed={hasSplitPane}
+            onClick={() => setSplitPickerOpen(true)}
+            className={`folio-press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-bold ${
+              hasSplitPane
+                ? 'folio-glass-active'
+                : 'border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-tint)]'
+            }`}
+          >
+            <Columns2 className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+            <span className="hidden sm:inline">Split</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="notes-toggle-ai-btn"
             onClick={() => setAiOpen((o) => !o)}
             className={`folio-press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-bold ${
@@ -460,6 +543,27 @@ export const NotesEditor: React.FC = () => {
                 >
                   <span>Folio Backup (.folio.json)</span>
                 </button>
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  disabled={convertingSlides}
+                  data-testid="notes-convert-to-slides-btn"
+                  onClick={() => void handleConvertToSlides(false)}
+                  className="folio-press flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[var(--crimson-500)] hover:bg-[var(--surface-tint)] disabled:opacity-50"
+                >
+                  <Presentation className="h-3.5 w-3.5 shrink-0" />
+                  <span>Convert to Slides Deck</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={convertingSlides}
+                  data-testid="notes-convert-to-slides-split-btn"
+                  onClick={() => void handleConvertToSlides(true)}
+                  className="folio-press flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-tint)] disabled:opacity-50"
+                >
+                  <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--crimson-500)]" />
+                  <span>Convert &amp; Open Split View</span>
+                </button>
               </div>
             )}
           </div>
@@ -493,6 +597,7 @@ export const NotesEditor: React.FC = () => {
             onChangePageMargins={handlePageMarginsChange}
             onChangeDefaultFont={handleDefaultFontChange}
             onTriggerImageUpload={() => imageInputRef.current?.click()}
+            onOpenInsertSketch={() => setSketchModalOpen(true)}
           />
 
           <main
@@ -572,6 +677,7 @@ export const NotesEditor: React.FC = () => {
             editor={editor}
             slashRange={slashState.range}
             onPickImage={() => imageInputRef.current?.click()}
+            onOpenInsertSketch={() => setSketchModalOpen(true)}
             onClose={() => setSlashState((prev) => ({ ...prev, open: false }))}
           />
         </div>
@@ -606,6 +712,19 @@ export const NotesEditor: React.FC = () => {
       />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <SplitWorkspacePickerModal
+        open={splitPickerOpen}
+        onClose={() => setSplitPickerOpen(false)}
+      />
+
+      <InsertSketchModal
+        open={sketchModalOpen}
+        onInsert={({ dataUrl, label }) => {
+          editor?.chain().focus().setImage({ src: dataUrl, alt: label }).run();
+        }}
+        onClose={() => setSketchModalOpen(false)}
+      />
     </div>
   );
 };

@@ -24,6 +24,7 @@ import {
 } from '../../constants/papers';
 import { BUILT_IN_NOTE_TEMPLATES } from '../../notes/noteTemplates';
 import { BUILT_IN_SLIDE_TEMPLATES } from '../../slides/slideTemplates';
+import { extractMatchingExcerpt } from '../../utils/studioTags';
 import type {
   Folder,
   Notebook,
@@ -79,6 +80,8 @@ interface CommandEntry {
   title: string;
   subtitle: string;
   badge?: string;
+  searchSnippet?: string;
+  tags?: string[];
   icon: React.ReactNode;
   run: () => void;
 }
@@ -234,12 +237,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       ) : (
         <Palette className="h-4 w-4" />
       );
+      const baseSubtitle = folderName ? `${folderName} · ${countText}` : countText;
+      const tagSummary =
+        nb.tags && nb.tags.length > 0 ? ` · ${nb.tags.map((t) => `#${t}`).join(' ')}` : '';
       return {
         id: `nb-${nb.id}`,
         group: 'Library',
         title: nb.title,
-        subtitle: folderName ? `${folderName} · ${countText}` : countText,
-        badge: modeBadge,
+        subtitle: `${baseSubtitle}${tagSummary}`,
+        badge: nb.pinned ? `Pinned · ${modeBadge}` : modeBadge,
+        searchSnippet: nb.isLocked ? '' : nb.searchSnippet ?? '',
+        tags: nb.tags ?? [],
         icon,
         run: () => onSelectNotebook(nb),
       };
@@ -355,13 +363,28 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return [...quickActions, ...topNotebooks, ...topFolders];
     }
     return allEntries
-      .filter(
-        (entry) =>
+      .filter((entry) => {
+        const matchesMeta =
           entry.title.toLowerCase().includes(q) ||
           entry.subtitle.toLowerCase().includes(q) ||
           entry.group.toLowerCase().includes(q) ||
-          (entry.badge?.toLowerCase().includes(q) ?? false),
-      )
+          (entry.badge?.toLowerCase().includes(q) ?? false) ||
+          (entry.tags?.some((t) => t.toLowerCase().includes(q)) ?? false);
+        const matchesSnippet = Boolean(entry.searchSnippet?.toLowerCase().includes(q));
+        return matchesMeta || matchesSnippet;
+      })
+      .map((entry) => {
+        if (entry.group === 'Library' && entry.searchSnippet) {
+          const excerpt = extractMatchingExcerpt(entry.searchSnippet, q);
+          if (excerpt) {
+            return {
+              ...entry,
+              subtitle: `Matched in content: ${excerpt}`,
+            };
+          }
+        }
+        return entry;
+      })
       .slice(0, 18);
   }, [allEntries, query]);
 

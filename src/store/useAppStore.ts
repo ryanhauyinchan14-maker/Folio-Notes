@@ -37,9 +37,12 @@ import {
   PEN_THICKNESS_PRESETS,
   UNIFIED_INK_SWATCHES,
 } from '../constants/covers';
+import { DEFAULT_PAPER_CONFIG } from '../constants/papers';
+import { DEFAULT_WHITEBOARD_PAPER } from '../canvas/whiteboard';
 import { db } from '../db/database';
 import { createDefaultNoteDocumentData, NOTEBOOK_UNDO_WINDOW_MS, repository } from '../db/repository';
 import { resolveSlidePaperConfig } from '../slides/slidePresets';
+import { buildSearchSnippetFromPages, normalizeTagList } from '../utils/studioTags';
 import type {
   BoundingBox,
   BrushPresetId,
@@ -461,12 +464,21 @@ interface AppState {
     initialImages?: PageImage[];
     initialNoteData?: NoteDocumentData;
     initialSlides?: SlideData[];
+    pinned?: boolean;
+    tags?: string[];
     openImmediately?: boolean;
   }) => Promise<Notebook>;
   updateNotebookMeta: (
     id: string,
-    patch: Partial<Pick<Notebook, 'title' | 'folderId' | 'cover' | 'defaultPaper' | 'slideSizePreset'>>,
+    patch: Partial<
+      Pick<
+        Notebook,
+        'title' | 'folderId' | 'cover' | 'defaultPaper' | 'slideSizePreset' | 'pinned' | 'tags'
+      >
+    >,
   ) => Promise<void>;
+  togglePinNotebook: (id: string) => Promise<void>;
+  updateNotebookTags: (id: string, tags: string[]) => Promise<void>;
   duplicateNotebook: (id: string) => Promise<void>;
   deleteNotebook: (id: string) => Promise<void>;
   refreshTrash: () => Promise<void>;
@@ -514,6 +526,7 @@ interface AppState {
   closeNotebook: () => Promise<void>;
   setActivePageId: (pageId: string) => void;
   openSplitNotebook: (notebookId: string, masterKey?: CryptoKey | null) => Promise<void>;
+  openOrCreateCompanionSplit: (mode: NotebookMode, title?: string) => Promise<Notebook | null>;
   focusSplitPane: (side: 'left' | 'right') => void;
   swapSplitPanes: () => void;
   closeSplitPane: (sideToClose?: 'left' | 'right') => Promise<void>;
@@ -528,15 +541,20 @@ interface AppState {
   ) => Promise<Page | null>;
   duplicatePage: (pageId: string) => Promise<void>;
   deletePage: (pageId: string) => Promise<void>;
-  reorderPages: (newOrder: string[]) => Promise<void>;
+  reorderPages: (newOrder: string[], targetNotebookId?: string) => Promise<void>;
   saveNotePageData: (pageId: string, noteData: NoteDocumentData) => void;
   saveSlidePageData: (pageId: string, slideData: SlideData, paper?: PaperConfig) => void;
-  addSlidePage: (slideData?: SlideData, afterPageId?: string) => Promise<Page | null>;
+  addSlidePage: (
+    slideData?: SlideData,
+    afterPageId?: string,
+    targetNotebookId?: string,
+  ) => Promise<Page | null>;
   resizeActiveSlideDeck: (params: {
     preset: SlideSizePresetId;
     width: number;
     height: number;
     scaleElements: boolean;
+    notebookId?: string;
   }) => Promise<void>;
 
   // Actions — Tools & View
@@ -1159,20 +1177,31 @@ export const useAppStore = create<AppState>((set, get) => ({
   copiedTextboxStyle: null,
 
   initApp: async () => {
-    const [, , , storedFonts] = await Promise.all([
+    const [, , , storedFonts, snippetBackfill] = await Promise.all([
       get().refreshShelf(),
       get().refreshTemplates(),
       get().refreshTrash(),
       db.customFonts.orderBy('createdAt').toArray().catch(() => [] as CustomFontRecord[]),
+      repository.backfillMissingSearchSnippets().catch(() => ({} as Record<string, string>)),
     ]);
-    set({
+    const hasBackfill = Object.keys(snippetBackfill).length > 0;
+    set((state) => ({
+      ...(hasBackfill
+        ? {
+            notebooks: state.notebooks.map((nb) =>
+              Object.prototype.hasOwnProperty.call(snippetBackfill, nb.id)
+                ? { ...nb, searchSnippet: snippetBackfill[nb.id] }
+                : nb,
+            ),
+          }
+        : {}),
       uploadedFonts: storedFonts.map((f) => ({
         id: f.id,
         name: f.name,
         fileName: f.fileName,
         createdAt: f.createdAt,
       })),
-    });
+    }));
   },
 
   refreshShelf: async () => {
@@ -1259,6 +1288,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     initialImages,
     initialNoteData,
     initialSlides,
+    pinned,
+    tags,
     openImmediately = true,
   }) => {
     const state = get();
@@ -1288,6 +1319,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       initialImages,
       initialNoteData: resolvedNoteData,
       initialSlides,
+      pinned,
+      tags,
     });
     await get().refreshShelf();
     if (openImmediately) {
@@ -1297,7 +1330,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   updateNotebookMeta: async (id, patch) => {
-    await repository.updateNotebook(id, patch);
+    const normalizedPatch =
+      patch.tags !== undefined ? { ...patch, tags: normalizeTagList(patch.tags) } : patch;
+    await repository.updateNotebook(id, normalizedPatch);
     const active = get().activeNotebook;
     const split = get().splitPane;
     const now = Date.now();
@@ -1305,7 +1340,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         activeNotebook: {
           ...active,
-          ...patch,
+          ...normalizedPatch,
           updatedAt: now,
         },
       });
@@ -1315,13 +1350,52 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...split,
           notebook: {
             ...split.notebook,
-            ...patch,
+            ...normalizedPatch,
             updatedAt: now,
           },
         },
       });
     }
     await get().refreshShelf();
+  },
+
+  togglePinNotebook: async (id) => {
+    const nextPinned = await repository.togglePinNotebook(id);
+    set((state) => ({
+      notebooks: state.notebooks.map((nb) => (nb.id === id ? { ...nb, pinned: nextPinned } : nb)),
+      activeNotebook:
+        state.activeNotebook && state.activeNotebook.id === id
+          ? { ...state.activeNotebook, pinned: nextPinned }
+          : state.activeNotebook,
+      splitPane:
+        state.splitPane && state.splitPane.notebook.id === id
+          ? {
+              ...state.splitPane,
+              notebook: { ...state.splitPane.notebook, pinned: nextPinned },
+            }
+          : state.splitPane,
+    }));
+  },
+
+  updateNotebookTags: async (id, tags) => {
+    const normalized = await repository.updateNotebookTags(id, tags);
+    const now = Date.now();
+    set((state) => ({
+      notebooks: state.notebooks.map((nb) =>
+        nb.id === id ? { ...nb, tags: normalized, updatedAt: now } : nb,
+      ),
+      activeNotebook:
+        state.activeNotebook && state.activeNotebook.id === id
+          ? { ...state.activeNotebook, tags: normalized, updatedAt: now }
+          : state.activeNotebook,
+      splitPane:
+        state.splitPane && state.splitPane.notebook.id === id
+          ? {
+              ...state.splitPane,
+              notebook: { ...state.splitPane.notebook, tags: normalized, updatedAt: now },
+            }
+          : state.splitPane,
+    }));
   },
 
   duplicateNotebook: async (id) => {
@@ -1643,6 +1717,44 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  openOrCreateCompanionSplit: async (mode, customTitle) => {
+    const state = get();
+    if (!state.activeNotebook) return null;
+    const modeLabel =
+      mode === 'notes'
+        ? 'Notes'
+        : mode === 'slides'
+          ? 'Slides'
+          : mode === 'whiteboard'
+            ? 'Whiteboard'
+            : 'Canvas';
+    const title = customTitle?.trim() || `${state.activeNotebook.title} — ${modeLabel}`;
+    const coverPreset =
+      mode === 'notes'
+        ? COVER_PRESETS[1] ?? COVER_PRESETS[0]
+        : mode === 'slides'
+          ? COVER_PRESETS[2] ?? COVER_PRESETS[0]
+          : COVER_PRESETS[0];
+    const paper =
+      mode === 'slides'
+        ? resolveSlidePaperConfig(state.defaultSlideSizePreset)
+        : mode === 'whiteboard'
+          ? { ...DEFAULT_WHITEBOARD_PAPER }
+          : { ...DEFAULT_PAPER_CONFIG };
+
+    const created = await get().createNotebook({
+      title,
+      mode,
+      slideSizePreset: mode === 'slides' ? state.defaultSlideSizePreset : undefined,
+      folderId: state.activeNotebook.folderId,
+      cover: { ...coverPreset.cover },
+      paper,
+      openImmediately: false,
+    });
+    await get().openSplitNotebook(created.id);
+    return created;
+  },
+
   focusSplitPane: (side) => {
     const state = get();
     if (!state.splitPane || !state.activeNotebook || state.activePaneSide === side) {
@@ -1779,36 +1891,79 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   duplicatePage: async (pageId) => {
-    const { activeNotebook, unlockedMasterKey } = get();
-    if (!activeNotebook) return;
-    const created = await repository.duplicatePage(
-      activeNotebook.id,
-      pageId,
-      unlockedMasterKey,
-    );
+    const { activeNotebook, pages, splitPane, unlockedMasterKey } = get();
+    const isSplitTarget =
+      !pages.some((p) => p.id === pageId) &&
+      Boolean(splitPane?.pages.some((p) => p.id === pageId));
+    const targetNb = isSplitTarget ? splitPane?.notebook : activeNotebook;
+    const targetKey = isSplitTarget ? splitPane?.unlockedMasterKey : unlockedMasterKey;
+    if (!targetNb) return;
+
+    const created = await repository.duplicatePage(targetNb.id, pageId, targetKey);
     if (!created) return;
-    const refreshed = await repository.getNotebookWithPages(
-      activeNotebook.id,
-      unlockedMasterKey,
-    );
+    const refreshed = await repository.getNotebookWithPages(targetNb.id, targetKey);
     if (refreshed) {
-      set({
-        activeNotebook: refreshed.notebook,
-        pages: refreshed.pages,
-        activePageId: created.id,
-        lassoSelection: null,
-        activeTextboxId: null,
-        selectedTextboxId: null,
-        selectedTextboxIds: [],
-        selectedImageIds: [],
-        croppingImageId: null,
-      });
+      if (isSplitTarget && get().splitPane) {
+        set((state) => ({
+          splitPane: state.splitPane
+            ? {
+                ...state.splitPane,
+                notebook: refreshed.notebook,
+                pages: refreshed.pages,
+                activePageId: created.id,
+              }
+            : null,
+        }));
+      } else {
+        set({
+          activeNotebook: refreshed.notebook,
+          pages: refreshed.pages,
+          activePageId: created.id,
+          lassoSelection: null,
+          activeTextboxId: null,
+          selectedTextboxId: null,
+          selectedTextboxIds: [],
+          selectedImageIds: [],
+          croppingImageId: null,
+        });
+      }
     }
     playUiSound('paper');
   },
 
   deletePage: async (pageId) => {
-    const { activeNotebook, pages, activePageId } = get();
+    const { activeNotebook, pages, activePageId, splitPane } = get();
+    const isSplitTarget =
+      !pages.some((p) => p.id === pageId) &&
+      Boolean(splitPane?.pages.some((p) => p.id === pageId));
+
+    if (isSplitTarget && splitPane) {
+      if (splitPane.pages.length <= 1) return;
+      const nextOrder = await repository.deletePageFromNotebook(splitPane.notebook.id, pageId);
+      if (!nextOrder) return;
+      const nextPages = splitPane.pages.filter((p) => p.id !== pageId);
+      const nextActiveId =
+        splitPane.activePageId === pageId ? nextPages[0]?.id ?? null : splitPane.activePageId;
+      set((state) => ({
+        splitPane: state.splitPane
+          ? {
+              ...state.splitPane,
+              notebook: {
+                ...state.splitPane.notebook,
+                pageOrder: nextOrder,
+                lastOpenedPageId: nextActiveId,
+              },
+              pages: nextPages,
+              activePageId: nextActiveId,
+              undoStack: state.splitPane.undoStack.filter((cmd) => cmd.pageId !== pageId),
+              redoStack: state.splitPane.redoStack.filter((cmd) => cmd.pageId !== pageId),
+            }
+          : null,
+      }));
+      playUiSound('delete');
+      return;
+    }
+
     if (!activeNotebook || pages.length <= 1) return;
 
     const nextOrder = await repository.deletePageFromNotebook(activeNotebook.id, pageId);
@@ -1839,8 +1994,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     playUiSound('delete');
   },
 
-  reorderPages: async (newOrder) => {
-    const { activeNotebook, pages } = get();
+  reorderPages: async (newOrder, targetNotebookId) => {
+    const { activeNotebook, pages, splitPane } = get();
+    const isSplitTarget =
+      Boolean(splitPane) &&
+      (targetNotebookId === splitPane?.notebook.id ||
+        (!targetNotebookId &&
+          newOrder.length > 0 &&
+          !pages.some((p) => p.id === newOrder[0]) &&
+          splitPane!.pages.some((p) => p.id === newOrder[0])));
+
+    if (isSplitTarget && splitPane) {
+      await repository.reorderNotebookPages(splitPane.notebook.id, newOrder);
+      const byId = new Map(splitPane.pages.map((p) => [p.id, p]));
+      const orderedPages = newOrder
+        .map((id) => byId.get(id))
+        .filter((p): p is Page => Boolean(p));
+      set((state) => ({
+        splitPane: state.splitPane
+          ? {
+              ...state.splitPane,
+              notebook: { ...state.splitPane.notebook, pageOrder: newOrder },
+              pages: orderedPages,
+            }
+          : null,
+      }));
+      return;
+    }
+
     if (!activeNotebook) return;
     await repository.reorderNotebookPages(activeNotebook.id, newOrder);
     const byId = new Map(pages.map((p) => [p.id, p]));
@@ -1879,12 +2060,48 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveNotePageData: (pageId, noteData) => {
-    const { activeNotebook, pages, unlockedMasterKey } = get();
-    if (!activeNotebook) return;
+    const { activeNotebook, pages, splitPane, notebooks, unlockedMasterKey } = get();
     const now = Date.now();
+    const isSplitTarget =
+      !pages.some((p) => p.id === pageId) &&
+      Boolean(splitPane?.pages.some((p) => p.id === pageId));
+
+    if (isSplitTarget && splitPane) {
+      const nextPages = splitPane.pages.map((p) =>
+        p.id === pageId ? { ...p, noteData, updatedAt: now } : p,
+      );
+      const nextSnippet = splitPane.notebook.isLocked
+        ? ''
+        : buildSearchSnippetFromPages(nextPages, false);
+      const nextNb = { ...splitPane.notebook, searchSnippet: nextSnippet, updatedAt: now };
+      set({
+        saveStatus: 'saving',
+        splitPane: { ...splitPane, notebook: nextNb, pages: nextPages },
+        notebooks: notebooks.map((nb) =>
+          nb.id === nextNb.id ? { ...nb, searchSnippet: nextSnippet, updatedAt: now } : nb,
+        ),
+      });
+      void repository
+        .saveNoteDocument(splitPane.notebook.id, pageId, noteData, splitPane.unlockedMasterKey)
+        .finally(() => {
+          set({ saveStatus: 'saved' });
+        });
+      return;
+    }
+
+    if (!activeNotebook) return;
+    const nextPages = pages.map((p) => (p.id === pageId ? { ...p, noteData, updatedAt: now } : p));
+    const nextSnippet = activeNotebook.isLocked
+      ? ''
+      : buildSearchSnippetFromPages(nextPages, false);
+    const nextNb = { ...activeNotebook, searchSnippet: nextSnippet, updatedAt: now };
     set({
       saveStatus: 'saving',
-      pages: pages.map((p) => (p.id === pageId ? { ...p, noteData, updatedAt: now } : p)),
+      activeNotebook: nextNb,
+      pages: nextPages,
+      notebooks: notebooks.map((nb) =>
+        nb.id === nextNb.id ? { ...nb, searchSnippet: nextSnippet, updatedAt: now } : nb,
+      ),
     });
     void repository
       .saveNoteDocument(activeNotebook.id, pageId, noteData, unlockedMasterKey)
@@ -1894,15 +2111,51 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveSlidePageData: (pageId, slideData, paper) => {
-    const { activeNotebook, pages, unlockedMasterKey } = get();
-    if (!activeNotebook) return;
+    const { activeNotebook, pages, splitPane, notebooks, unlockedMasterKey } = get();
     const now = Date.now();
+    const isSplitTarget =
+      !pages.some((p) => p.id === pageId) &&
+      Boolean(splitPane?.pages.some((p) => p.id === pageId));
+
+    if (isSplitTarget && splitPane) {
+      const nextPages = splitPane.pages.map((p) =>
+        p.id === pageId ? { ...p, slideData, ...(paper ? { paper } : {}), updatedAt: now } : p,
+      );
+      const nextSnippet = splitPane.notebook.isLocked
+        ? ''
+        : buildSearchSnippetFromPages(nextPages, false);
+      const nextNb = { ...splitPane.notebook, searchSnippet: nextSnippet, updatedAt: now };
+      set({
+        saveStatus: 'saving',
+        splitPane: { ...splitPane, notebook: nextNb, pages: nextPages },
+        notebooks: notebooks.map((nb) =>
+          nb.id === nextNb.id ? { ...nb, searchSnippet: nextSnippet, updatedAt: now } : nb,
+        ),
+      });
+      void repository
+        .saveSlidePage(splitPane.notebook.id, pageId, slideData, paper, splitPane.unlockedMasterKey)
+        .finally(() => {
+          set({ saveStatus: 'saved' });
+        });
+      return;
+    }
+
+    if (!activeNotebook) return;
+    const nextPages = pages.map((p) =>
+      p.id === pageId
+        ? { ...p, slideData, ...(paper ? { paper } : {}), updatedAt: now }
+        : p,
+    );
+    const nextSnippet = activeNotebook.isLocked
+      ? ''
+      : buildSearchSnippetFromPages(nextPages, false);
+    const nextNb = { ...activeNotebook, searchSnippet: nextSnippet, updatedAt: now };
     set({
       saveStatus: 'saving',
-      pages: pages.map((p) =>
-        p.id === pageId
-          ? { ...p, slideData, ...(paper ? { paper } : {}), updatedAt: now }
-          : p,
+      activeNotebook: nextNb,
+      pages: nextPages,
+      notebooks: notebooks.map((nb) =>
+        nb.id === nextNb.id ? { ...nb, searchSnippet: nextSnippet, updatedAt: now } : nb,
       ),
     });
     void repository
@@ -1912,10 +2165,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
   },
 
-  addSlidePage: async (slideData, afterPageId) => {
-    const { activeNotebook, activePageId, pages, unlockedMasterKey } = get();
-    if (!activeNotebook) return null;
-    const basePaper = pages[0]?.paper ?? activeNotebook.defaultPaper;
+  addSlidePage: async (slideData, afterPageId, targetNotebookId) => {
+    const { activeNotebook, activePageId, pages, splitPane, unlockedMasterKey } = get();
+    const isSplitTarget =
+      Boolean(splitPane) &&
+      (targetNotebookId === splitPane?.notebook.id ||
+        (afterPageId !== undefined &&
+          !pages.some((p) => p.id === afterPageId) &&
+          splitPane!.pages.some((p) => p.id === afterPageId)));
+
+    const targetNb = isSplitTarget ? splitPane?.notebook : activeNotebook;
+    const targetPages = isSplitTarget ? splitPane?.pages ?? [] : pages;
+    const targetAfterId =
+      afterPageId ?? (isSplitTarget ? splitPane?.activePageId : activePageId) ?? undefined;
+    const targetKey = isSplitTarget ? splitPane?.unlockedMasterKey : unlockedMasterKey;
+    if (!targetNb) return null;
+
+    const basePaper = targetPages[0]?.paper ?? targetNb.defaultPaper;
     const initialSlideData: SlideData = slideData ?? {
       background: { kind: 'solid', color: '#FFFFFF' },
       speakerNotes: '',
@@ -1924,41 +2190,56 @@ export const useAppStore = create<AppState>((set, get) => ({
       inkStrokes: [],
     };
     const created = await repository.addPageToNotebook({
-      notebookId: activeNotebook.id,
+      notebookId: targetNb.id,
       paper: { ...basePaper },
       initialSlideData,
-      afterPageId: afterPageId ?? activePageId ?? undefined,
-      masterKey: unlockedMasterKey,
+      afterPageId: targetAfterId,
+      masterKey: targetKey,
     });
     if (!created) return null;
-    const refreshed = await repository.getNotebookWithPages(
-      activeNotebook.id,
-      unlockedMasterKey,
-    );
+    const refreshed = await repository.getNotebookWithPages(targetNb.id, targetKey);
     if (refreshed) {
-      set({
-        activeNotebook: refreshed.notebook,
-        pages: refreshed.pages,
-        activePageId: created.id,
-      });
+      if (isSplitTarget) {
+        set((state) => ({
+          splitPane: state.splitPane
+            ? {
+                ...state.splitPane,
+                notebook: refreshed.notebook,
+                pages: refreshed.pages,
+                activePageId: created.id,
+              }
+            : null,
+        }));
+      } else {
+        set({
+          activeNotebook: refreshed.notebook,
+          pages: refreshed.pages,
+          activePageId: created.id,
+        });
+      }
     }
     return created;
   },
 
-  resizeActiveSlideDeck: async ({ preset, width, height, scaleElements }) => {
-    const { activeNotebook, pages, unlockedMasterKey } = get();
-    if (!activeNotebook) return;
+  resizeActiveSlideDeck: async ({ preset, width, height, scaleElements, notebookId }) => {
+    const { activeNotebook, pages, splitPane, unlockedMasterKey } = get();
+    const isSplitTarget = Boolean(splitPane && notebookId === splitPane.notebook.id);
+    const targetNb = isSplitTarget ? splitPane?.notebook : activeNotebook;
+    const targetPages = isSplitTarget ? splitPane?.pages ?? [] : pages;
+    const targetKey = isSplitTarget ? splitPane?.unlockedMasterKey : unlockedMasterKey;
+    if (!targetNb) return;
+
     const nextWidth = Math.max(320, Math.min(4096, Math.round(width)));
     const nextHeight = Math.max(320, Math.min(4096, Math.round(height)));
     const nextDefaultPaper: PaperConfig = {
-      ...activeNotebook.defaultPaper,
+      ...targetNb.defaultPaper,
       sizePreset: 'custom',
       orientation: nextWidth >= nextHeight ? 'landscape' : 'portrait',
       width: nextWidth,
       height: nextHeight,
     };
 
-    const updatedPages: Page[] = pages.map((p) => {
+    const updatedPages: Page[] = targetPages.map((p) => {
       const oldW = Math.max(1, p.paper.width);
       const oldH = Math.max(1, p.paper.height);
       const sx = nextWidth / oldW;
@@ -2001,29 +2282,43 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
     });
 
-    set({
-      activeNotebook: {
-        ...activeNotebook,
-        slideSizePreset: preset,
-        defaultPaper: nextDefaultPaper,
-        updatedAt: Date.now(),
-      },
-      pages: updatedPages,
-      saveStatus: 'saving',
-    });
+    const nextNb = {
+      ...targetNb,
+      slideSizePreset: preset,
+      defaultPaper: nextDefaultPaper,
+      updatedAt: Date.now(),
+    };
+    if (isSplitTarget) {
+      set((state) => ({
+        splitPane: state.splitPane
+          ? {
+              ...state.splitPane,
+              notebook: nextNb,
+              pages: updatedPages,
+            }
+          : null,
+        saveStatus: 'saving',
+      }));
+    } else {
+      set({
+        activeNotebook: nextNb,
+        pages: updatedPages,
+        saveStatus: 'saving',
+      });
+    }
 
-    await repository.updateNotebook(activeNotebook.id, {
+    await repository.updateNotebook(targetNb.id, {
       slideSizePreset: preset,
       defaultPaper: nextDefaultPaper,
     });
     for (const p of updatedPages) {
       if (p.slideData) {
         await repository.saveSlidePage(
-          activeNotebook.id,
+          targetNb.id,
           p.id,
           p.slideData,
           p.paper,
-          unlockedMasterKey,
+          targetKey,
         );
       }
     }

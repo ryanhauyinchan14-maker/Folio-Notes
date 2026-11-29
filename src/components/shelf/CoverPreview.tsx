@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileText, Lock, Palette, Presentation } from 'lucide-react';
+import { FileText, Lock, Palette, Pin, Presentation } from 'lucide-react';
 import { isDarkColor } from '../../canvas/paperRenderer';
 import type { CoverConfig, NotebookMode } from '../../types/notes';
 
@@ -8,6 +8,7 @@ interface CoverPreviewProps {
   title?: string;
   mode?: NotebookMode;
   locked?: boolean;
+  pinned?: boolean;
   compact?: boolean;
   className?: string;
 }
@@ -20,6 +21,7 @@ export const CoverPreview: React.FC<CoverPreviewProps> = ({
   title,
   mode = 'notebook',
   locked = false,
+  pinned = false,
   compact = false,
   className = '',
 }) => {
@@ -145,29 +147,46 @@ export const CoverPreview: React.FC<CoverPreviewProps> = ({
         </div>
       )}
 
-      {/* Vault-Locked Security Weave & Clean Frosted Glass Top-Right Lock Badge */}
+      {/* Vault-Locked Security Weave & Frosted Top-Right Status Badges */}
       {locked && (
-        <>
-          <div
-            className="pointer-events-none absolute inset-0 z-10 backdrop-blur-[1.5px]"
-            style={{
-              backgroundImage: darkSurface
-                ? 'repeating-linear-gradient(135deg, rgba(255,255,255,0.06) 0px, rgba(255,255,255,0.06) 1px, transparent 1px, transparent 8px)'
-                : 'repeating-linear-gradient(135deg, rgba(7,45,89,0.06) 0px, rgba(7,45,89,0.06) 1px, transparent 1px, transparent 8px)',
-            }}
-          />
-          <div
-            data-testid="locked-notebook-badge"
-            className={`pointer-events-none absolute right-2.5 top-2.5 z-20 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-md ${
-              darkSurface
-                ? 'bg-white/20 text-white ring-1 ring-white/30'
-                : 'bg-[#072D59]/12 text-[#072D59] ring-1 ring-[#072D59]/20'
-            }`}
-          >
-            <Lock className="h-3 w-3 text-[#FD6E88]" />
-            {!compact && <span>Locked</span>}
-          </div>
-        </>
+        <div
+          className="pointer-events-none absolute inset-0 z-10 backdrop-blur-[1.5px]"
+          style={{
+            backgroundImage: darkSurface
+              ? 'repeating-linear-gradient(135deg, rgba(255,255,255,0.06) 0px, rgba(255,255,255,0.06) 1px, transparent 1px, transparent 8px)'
+              : 'repeating-linear-gradient(135deg, rgba(7,45,89,0.06) 0px, rgba(7,45,89,0.06) 1px, transparent 1px, transparent 8px)',
+          }}
+        />
+      )}
+      {(locked || pinned) && (
+        <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 flex items-center gap-1">
+          {pinned && (
+            <div
+              data-testid="pinned-cover-badge"
+              title="Pinned to shelf top"
+              className={`inline-flex h-5 w-5 items-center justify-center rounded-full backdrop-blur-md ${
+                darkSurface
+                  ? 'bg-white/22 text-white ring-1 ring-white/32'
+                  : 'bg-[#072D59]/12 text-[#072D59] ring-1 ring-[#072D59]/20'
+              }`}
+            >
+              <Pin className="h-2.5 w-2.5 fill-current text-[#FD6E88]" />
+            </div>
+          )}
+          {locked && (
+            <div
+              data-testid="locked-notebook-badge"
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-md ${
+                darkSurface
+                  ? 'bg-white/20 text-white ring-1 ring-white/30'
+                  : 'bg-[#072D59]/12 text-[#072D59] ring-1 ring-[#072D59]/20'
+              }`}
+            >
+              <Lock className="h-3 w-3 text-[#FD6E88]" />
+              {!compact && <span>Locked</span>}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Direct Cover Typography (High-contrast ink on cover surface — no white sticker box) */}

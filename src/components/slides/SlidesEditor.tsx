@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  Columns2,
   Download,
   Maximize2,
   Play,
@@ -35,7 +36,9 @@ import {
 import { createId } from '../../utils/id';
 import { isSupportedImageFile, processUploadedImage } from '../../utils/imageImport';
 import { resolveDeskBackdropProps } from '../../utils/settings';
+import { InsertSketchModal } from '../modals/InsertSketchModal';
 import { SettingsModal } from '../modals/SettingsModal';
+import { SplitWorkspacePickerModal } from '../modals/SplitWorkspacePickerModal';
 import { NotesAiPanel } from '../notes/NotesAiPanel';
 import { SlideFilmstrip } from './SlideFilmstrip';
 import { SlidePresentMode } from './SlidePresentMode';
@@ -52,16 +55,33 @@ const EMPTY_SLIDE_DATA: SlideData = {
   inkStrokes: [],
 };
 
-export const SlidesEditor: React.FC = () => {
-  const activeNotebook = useAppStore((s) => s.activeNotebook);
-  const pages = useAppStore((s) => s.pages);
-  const activePageId = useAppStore((s) => s.activePageId);
+interface SlidesEditorProps {
+  paneRole?: 'primary' | 'split';
+}
+
+export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary' }) => {
+  const storeActiveNotebook = useAppStore((s) => s.activeNotebook);
+  const storePages = useAppStore((s) => s.pages);
+  const storeActivePageId = useAppStore((s) => s.activePageId);
+  const splitPane = useAppStore((s) => s.splitPane);
+  const activeNotebook =
+    paneRole === 'split' ? splitPane?.notebook ?? null : storeActiveNotebook;
+  const pages = useMemo(
+    () => (paneRole === 'split' ? splitPane?.pages ?? [] : storePages),
+    [paneRole, splitPane?.pages, storePages],
+  );
+  const activePageId =
+    paneRole === 'split' ? splitPane?.activePageId ?? null : storeActivePageId;
+  const hasSplitPane = Boolean(splitPane);
   const saveStatus = useAppStore((s) => s.saveStatus);
   const deskBackdrop = useAppStore((s) => s.deskBackdrop);
   const deskCustomColor = useAppStore((s) => s.deskCustomColor);
   const closeNotebook = useAppStore((s) => s.closeNotebook);
   const updateNotebookMeta = useAppStore((s) => s.updateNotebookMeta);
-  const setActivePageId = useAppStore((s) => s.setActivePageId);
+  const storeSetActivePageId = useAppStore((s) => s.setActivePageId);
+  const setSplitPaneActivePageId = useAppStore((s) => s.setSplitPaneActivePageId);
+  const setActivePageId =
+    paneRole === 'split' ? setSplitPaneActivePageId : storeSetActivePageId;
   const saveSlidePageData = useAppStore((s) => s.saveSlidePageData);
   const addSlidePage = useAppStore((s) => s.addSlidePage);
   const duplicatePage = useAppStore((s) => s.duplicatePage);
@@ -89,6 +109,8 @@ export const SlidesEditor: React.FC = () => {
   const [aiOpen, setAiOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [splitPickerOpen, setSplitPickerOpen] = useState(false);
+  const [sketchModalOpen, setSketchModalOpen] = useState(false);
   const [drawMode, setDrawMode] = useState(false);
   const [drawColor, setDrawColor] = useState('#FD6E88');
   const [drawSize, setDrawSize] = useState(6);
@@ -313,7 +335,7 @@ export const SlidesEditor: React.FC = () => {
     const order = pages.map((p) => p.id);
     const [moved] = order.splice(idx, 1);
     order.splice(targetIdx, 0, moved);
-    void reorderPages(order);
+    void reorderPages(order, activeNotebook?.id);
   };
 
   const commitTitle = () => {
@@ -456,6 +478,21 @@ export const SlidesEditor: React.FC = () => {
               </>
             )}
           </span>
+          <button
+            type="button"
+            data-testid="slides-split-view-btn"
+            title="Open Side-by-Side Split View"
+            aria-pressed={hasSplitPane}
+            onClick={() => setSplitPickerOpen(true)}
+            className={`folio-press inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-bold ${
+              hasSplitPane
+                ? 'folio-glass-active'
+                : 'border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-tint)]'
+            }`}
+          >
+            <Columns2 className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+            <span className="hidden sm:inline">Split</span>
+          </button>
           <button
             type="button"
             data-testid="slides-toggle-ai-btn"
@@ -609,6 +646,7 @@ export const SlidesEditor: React.FC = () => {
           onAddShape={handleAddShape}
           onAddText={handleAddText}
           onTriggerUploadImage={() => uploadImgInputRef.current?.click()}
+          onOpenInsertSketch={() => setSketchModalOpen(true)}
           onChangeBackground={(bg: SlideBackground) =>
             applySlideDataChange({ ...currentSlideData, background: bg }, true)
           }
@@ -649,6 +687,7 @@ export const SlidesEditor: React.FC = () => {
                   inkStrokes: [],
                 },
                 activeSlide?.id,
+                activeNotebook?.id,
               )
             }
             onDuplicateSlide={(id) => void duplicatePage(id)}
@@ -682,7 +721,9 @@ export const SlidesEditor: React.FC = () => {
         currentPreset={activeNotebook?.slideSizePreset ?? '16:9'}
         currentWidth={slideW}
         currentHeight={slideH}
-        onApply={(params) => void resizeActiveSlideDeck(params)}
+        onApply={(params) =>
+          void resizeActiveSlideDeck({ ...params, notebookId: activeNotebook?.id })
+        }
         onClose={() => setSizeModalOpen(false)}
       />
 
@@ -718,6 +759,29 @@ export const SlidesEditor: React.FC = () => {
       />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <SplitWorkspacePickerModal
+        open={splitPickerOpen}
+        onClose={() => setSplitPickerOpen(false)}
+      />
+
+      <InsertSketchModal
+        open={sketchModalOpen}
+        onInsert={({ dataUrl, width, height }) => {
+          const el = createSlideImageElement(
+            { dataUrl, naturalWidth: width, naturalHeight: height },
+            slideW,
+            slideH,
+            nextZ(),
+          );
+          applySlideDataChange(
+            { ...currentSlideData, elements: [...currentSlideData.elements, el] },
+            true,
+          );
+          setSelectedIds([el.id]);
+        }}
+        onClose={() => setSketchModalOpen(false)}
+      />
     </div>
   );
 };

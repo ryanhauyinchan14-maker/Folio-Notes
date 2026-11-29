@@ -3,6 +3,7 @@ import { UpdateToastCard } from './components/common/UpdatePill';
 import { NotebookEditor } from './components/editor/NotebookEditor';
 import { PdfImportProgressModal } from './components/modals/PdfImportProgressModal';
 import { HomeShelf } from './components/shelf/HomeShelf';
+import { StudioSplitShell } from './components/studio/StudioSplitShell';
 import { useAppStore } from './store/useAppStore';
 
 const NotesEditor = lazy(() => import('./components/notes/NotesEditor'));
@@ -26,6 +27,7 @@ export const App: React.FC = () => {
   const initApp = useAppStore((s) => s.initApp);
   const initUpdater = useUpdaterStore((s) => s.initUpdater);
   const activeNotebook = useAppStore((s) => s.activeNotebook);
+  const splitPane = useAppStore((s) => s.splitPane);
   const uiSoundsEnabled = useAppStore((s) => s.uiSoundsEnabled);
   const interfaceFontId = useAppStore((s) => s.interfaceFontId);
   const interfaceCustomFont = useAppStore((s) => s.interfaceCustomFont);
@@ -186,6 +188,15 @@ export const App: React.FC = () => {
 
   const renderActiveWorkspace = () => {
     if (!activeNotebook) return <HomeShelf />;
+    if (
+      splitPane &&
+      (activeNotebook.mode === 'notes' ||
+        activeNotebook.mode === 'slides' ||
+        splitPane.notebook.mode === 'notes' ||
+        splitPane.notebook.mode === 'slides')
+    ) {
+      return <StudioSplitShell />;
+    }
     if (activeNotebook.mode === 'notes') {
       return (
         <Suspense fallback={<div className="min-h-screen bg-[var(--surface-canvas)]" />}>

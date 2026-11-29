@@ -3,6 +3,7 @@ import {
   ImagePlus,
   LayoutTemplate,
   PaintBucket,
+  Palette,
   PenTool,
   Shapes,
   Type,
@@ -32,6 +33,7 @@ interface SlidesLeftRailProps {
   onAddShape: (shape: SlideShapeKind) => void;
   onAddText: (variant: 'heading' | 'subheading' | 'body' | 'badge') => void;
   onTriggerUploadImage: () => void;
+  onOpenInsertSketch?: () => void;
   onChangeBackground: (bg: SlideBackground, applyAll?: boolean) => void;
   onTriggerBackgroundImage: () => void;
 }
@@ -94,6 +96,7 @@ export const SlidesLeftRail: React.FC<SlidesLeftRailProps> = ({
   onAddShape,
   onAddText,
   onTriggerUploadImage,
+  onOpenInsertSketch,
   onChangeBackground,
   onTriggerBackgroundImage,
 }) => {
@@ -167,6 +170,17 @@ export const SlidesLeftRail: React.FC<SlidesLeftRailProps> = ({
           {activeTab === 'elements' && (
             <div className="space-y-2.5">
               <div className="folio-section-label">Shapes &amp; Elements</div>
+              {onOpenInsertSketch && (
+                <button
+                  type="button"
+                  data-testid="slides-elements-insert-sketch-btn"
+                  onClick={onOpenInsertSketch}
+                  className="folio-btn-secondary folio-press flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-bold"
+                >
+                  <Palette className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+                  <span>Insert Canvas Sketch</span>
+                </button>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 {SLIDE_SHAPE_CATALOG.map((item) => (
                   <button
@@ -236,6 +250,17 @@ export const SlidesLeftRail: React.FC<SlidesLeftRailProps> = ({
                 <ImagePlus className="h-4 w-4" />
                 Upload Image to Slide
               </button>
+              {onOpenInsertSketch && (
+                <button
+                  type="button"
+                  data-testid="slides-insert-sketch-btn"
+                  onClick={onOpenInsertSketch}
+                  className="folio-btn-secondary folio-press flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-bold"
+                >
+                  <Palette className="h-4 w-4 text-[var(--crimson-500)]" />
+                  <span>Insert Canvas Sketch</span>
+                </button>
+              )}
               <p className="text-[11px] leading-relaxed text-[var(--navy-600)]">
                 Tip: You can also paste images from your clipboard (`Ctrl+V`) or drag files straight onto any slide.
               </p>

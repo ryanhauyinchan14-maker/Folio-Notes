@@ -2,6 +2,20 @@
 
 All notable changes to **Folio Notes / Folio Studio** are documented in this file.
 
+## [2.2.0] - 2026-11-29
+
+### Added
+- **Pins, Color-Coded Tags & Vault-Safe Global Full-Text Search (`studioTags.ts`, `database.ts`, `repository.ts`, `HomeShelf.tsx`, `CommandPaletteModal.tsx`):**
+  - Added Pin/Unpin actions on studio cards and `NotebookModal`, rendering a dedicated **Pinned** section above `Library` with a frosted pin badge on `CoverPreview`.
+  - Added up to 8 color-coded luminous glass tags per item with live tag editor & autocomplete suggestions in `NotebookModal`, clickable tag filter bar on `HomeShelf`, and tag badges on `BookTiltCard`.
+  - Added Dexie `version(6)` indexing (`pinned`, `*tags`) and Vault-safe `searchSnippet` indexing across unlocked Docs, Slides, speaker notes, and canvas textboxes with highlighted 1-line match excerpts in Home Shelf Search and `Ctrl+K` Command Palette (`isLocked === true` notebooks are strictly excluded and cleared).
+- **Cross-Mode Side-by-Side Split View (`StudioSplitShell.tsx`, `SplitWorkspacePickerModal.tsx`):**
+  - Edit any two studio modes side-by-side (e.g., Drawing Board / Math PDF + Notes Doc, or Notes Doc + Slides Deck) with a draggable `25%–75%` split divider (double-click to reset `50/50`), compact per-pane swap & close controls, pane-isolated autosaves, and 1-click **Create Companion Doc / Slides / Board** from any editor's header.
+  - Preserved dual-Drawing-Board side-by-side split view inside `NotebookEditor` untouched.
+- **Offline Doc → Slides Deck Converter & Canvas Sketch Embedding (`docToSlides.ts`, `InsertSketchModal.tsx`):**
+  - Convert any Notes Doc offline into a structured Slides Deck (`H1`/`H2` -> slides, auto-chunked bullet lists, `blockquote`/`callout` -> Stat/Quote slides, embedded images -> `SlideImageElement`) via **Convert to Slides Deck** or **Convert & Open Split View**.
+  - Embed snapshots of unlocked Drawing Boards or Infinite Boards directly into Docs (formatting toolbar + `/sketch` slash command) or Slides (`Uploads` & `Elements` rail tabs).
+
 ## [2.1.0] - 2026-11-26
 
 ### Added

@@ -129,11 +129,15 @@ describe('Milestone 1: 3-Mode Workspace Organization & Drawing Board Guardrails'
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="rail-nav-home"]')!.click();
-      await new Promise((r) => setTimeout(r, 40));
     });
-    expect(container.textContent).toContain('Sketch Folio');
-    expect(container.textContent).toContain('Physics Essay');
-    expect(container.textContent).toContain('Keynote Pitch');
+    await vi.waitFor(
+      () => {
+        expect(container.textContent).toContain('Sketch Folio');
+        expect(container.textContent).toContain('Physics Essay');
+        expect(container.textContent).toContain('Keynote Pitch');
+      },
+      { timeout: 3000 },
+    );
   });
 
   it('creates Notes and 16:9 default Slides via quick-create buttons and routes App cleanly', async () => {

@@ -10,6 +10,7 @@ import {
   ListOrdered,
   MessageSquareQuote,
   Minus,
+  Palette,
   Quote,
   Sigma,
   Table as TableIcon,
@@ -22,7 +23,10 @@ export interface SlashCommandItem {
   description: string;
   keywords: string[];
   icon: React.ReactNode;
-  run: (editor: Editor, helpers: { onPickImage: () => void }) => void;
+  run: (
+    editor: Editor,
+    helpers: { onPickImage: () => void; onOpenInsertSketch?: () => void },
+  ) => void;
 }
 
 export const NOTES_SLASH_COMMANDS: SlashCommandItem[] = [
@@ -125,6 +129,14 @@ export const NOTES_SLASH_COMMANDS: SlashCommandItem[] = [
     run: (_editor, { onPickImage }) => onPickImage(),
   },
   {
+    id: 'sketch',
+    label: 'Insert Canvas Sketch',
+    description: 'Embed a Drawing Board page as image',
+    keywords: ['sketch', 'canvas', 'drawing', 'board'],
+    icon: <Palette className="h-4 w-4 text-[var(--crimson-500)]" />,
+    run: (_editor, { onOpenInsertSketch }) => onOpenInsertSketch?.(),
+  },
+  {
     id: 'divider',
     label: 'Divider',
     description: 'Horizontal section rule',
@@ -141,6 +153,7 @@ interface NotesSlashMenuProps {
   editor: Editor | null;
   slashRange: { from: number; to: number } | null;
   onPickImage: () => void;
+  onOpenInsertSketch?: () => void;
   onClose: () => void;
 }
 
@@ -151,6 +164,7 @@ export const NotesSlashMenu: React.FC<NotesSlashMenuProps> = ({
   editor,
   slashRange,
   onPickImage,
+  onOpenInsertSketch,
   onClose,
 }) => {
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -174,7 +188,7 @@ export const NotesSlashMenu: React.FC<NotesSlashMenuProps> = ({
     if (slashRange) {
       editor.chain().focus().deleteRange(slashRange).run();
     }
-    cmd.run(editor, { onPickImage });
+    cmd.run(editor, { onPickImage, onOpenInsertSketch });
     onClose();
   };
 

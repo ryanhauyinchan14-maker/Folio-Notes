@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MoreVertical } from 'lucide-react';
 import type { Notebook } from '../../types/notes';
+import { getTagColorStyle } from '../../utils/studioTags';
 import { CoverPreview } from './CoverPreview';
 
 // Share a single prefers-reduced-motion MediaQueryList across all shelf cards
@@ -30,10 +31,12 @@ interface BookTiltCardProps {
   notebook: Notebook;
   index: number;
   relativeUpdatedLabel: string;
+  matchExcerpt?: string | null;
   menuOpen: boolean;
   opening?: boolean;
   onOpen: (notebook: Notebook) => void;
   onToggleMenu: (notebookId: string) => void;
+  onSelectTag?: (tag: string) => void;
   menuNode?: React.ReactNode;
 }
 
@@ -41,10 +44,12 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
   notebook,
   index,
   relativeUpdatedLabel,
+  matchExcerpt,
   menuOpen,
   opening = false,
   onOpen,
   onToggleMenu,
+  onSelectTag,
   menuNode,
 }) => {
   const [reducedMotion, setReducedMotion] = useState(getSharedReducedMotion);
@@ -214,6 +219,7 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
             title={notebook.title}
             mode={notebook.mode}
             locked={Boolean(notebook.isLocked)}
+            pinned={Boolean(notebook.pinned)}
             className="h-full w-full"
           />
           <div
@@ -262,6 +268,47 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
           <MoreVertical className="h-4 w-4" />
         </button>
       </div>
+
+      {/* Color-Coded Tags & Search Match Excerpt */}
+      {notebook.tags && notebook.tags.length > 0 && (
+        <div
+          data-testid={`card-tags-${notebook.id}`}
+          className="mt-1.5 flex flex-wrap items-center gap-1 px-0.5"
+        >
+          {notebook.tags.slice(0, 2).map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              data-testid={`card-tag-pill-${notebook.id}-${tag}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTag?.(tag);
+              }}
+              style={getTagColorStyle(tag)}
+              className="folio-press inline-flex max-w-[116px] items-center truncate rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight"
+              title={`Filter by #${tag}`}
+            >
+              #{tag}
+            </button>
+          ))}
+          {notebook.tags.length > 2 && (
+            <span className="rounded-full bg-[var(--surface-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--navy-600)]">
+              +{notebook.tags.length - 2}
+            </span>
+          )}
+        </div>
+      )}
+
+      {matchExcerpt && (
+        <div
+          data-testid={`card-search-excerpt-${notebook.id}`}
+          className="mt-1.5 truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-glass)] px-2 py-1 text-[10px] font-medium text-[var(--navy-700)]"
+          title={matchExcerpt}
+        >
+          <span className="font-semibold text-[var(--crimson-500)]">Match:</span>{' '}
+          {matchExcerpt}
+        </div>
+      )}
 
       {/* Menu Popover renders OUTSIDE transformed cover layer so it sits cleanly above neighbors */}
       {menuNode}

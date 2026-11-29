@@ -30,6 +30,7 @@ import { KeyboardShortcutsModal } from '../modals/KeyboardShortcutsModal';
 import { PrintPreviewModal } from '../modals/PrintPreviewModal';
 import { SaveTemplateModal } from '../modals/SaveTemplateModal';
 import { SettingsModal, type SettingsTabId } from '../modals/SettingsModal';
+import { SplitWorkspacePickerModal } from '../modals/SplitWorkspacePickerModal';
 import { TemplatePickerModal } from '../modals/TemplatePickerModal';
 import type { SnapshotCropRect } from '../../ai/pageSnapshot';
 import { classifyAiError } from '../../ai/aiClient';
@@ -67,7 +68,11 @@ import { ProcreateSideSliders } from './ProcreateSideSliders';
 import { TopHeaderBar, type StudioPopoverId } from './TopHeaderBar';
 import { WhiteboardCanvas, type WhiteboardCanvasHandle } from './WhiteboardCanvas';
 
-export const NotebookEditor: React.FC = () => {
+interface NotebookEditorProps {
+  embeddedSplitSide?: 'left' | 'right';
+}
+
+export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSide }) => {
   const activeNotebook = useAppStore((s) => s.activeNotebook);
   const pages = useAppStore((s) => s.pages);
   const activePageId = useAppStore((s) => s.activePageId);
@@ -161,6 +166,7 @@ export const NotebookEditor: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [splitPickerOpen, setSplitPickerOpen] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [rightClickLassoActive, setRightClickLassoActive] = useState(false);
   const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
@@ -1703,6 +1709,12 @@ export const NotebookEditor: React.FC = () => {
       })
     : null;
 
+  const effectiveSplitPanesList =
+    embeddedSplitSide && splitPanesList
+      ? splitPanesList.filter((p) => p.side === embeddedSplitSide)
+      : splitPanesList;
+  const embeddedPaneFocused = !embeddedSplitSide || activePaneSide === embeddedSplitSide;
+
   const renderSplitPane = (pane: EditorPaneDescriptor) => {
     const paneIsWb = pane.notebook.mode === 'whiteboard';
     const panePageIdx = Math.max(
@@ -1723,10 +1735,12 @@ export const NotebookEditor: React.FC = () => {
           }
         }}
         className={`relative flex min-w-0 flex-1 flex-col overflow-hidden ${
-          pane.side === 'left' ? 'border-r border-[var(--border-strong)]/40' : ''
+          !embeddedSplitSide && pane.side === 'left'
+            ? 'border-r border-[var(--border-strong)]/40'
+            : ''
         }`}
       >
-        {!zenMode && (
+        {!zenMode && !embeddedSplitSide && (
           <div
             className={`pointer-events-none absolute inset-x-3 z-20 flex justify-center ${
               dockPosition === 'top' ? 'top-[164px]' : 'top-[110px]'
@@ -1896,7 +1910,7 @@ export const NotebookEditor: React.FC = () => {
       className={`relative flex h-full flex-col overflow-hidden transition-colors duration-200 ${deskClass}`}
     >
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {!zenMode && (!isWhiteboard || Boolean(splitPane)) && (
+        {!zenMode && embeddedPaneFocused && (!isWhiteboard || Boolean(splitPane)) && (
           <PagesDrawer
             open={drawerOpen}
             onClose={() => setDrawerOpen(false)}
@@ -1909,7 +1923,7 @@ export const NotebookEditor: React.FC = () => {
 
         {/* Canvas Workspace + Detached Floating Glass Top Islands */}
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          {!zenMode && (
+          {!zenMode && embeddedPaneFocused && (
             <div
               data-testid="editor-floating-chrome"
               className="pointer-events-none absolute inset-x-2.5 top-[calc(0.75rem+env(safe-area-inset-top,0px))] z-30 flex flex-col items-center gap-2 sm:inset-x-4"
@@ -1926,6 +1940,7 @@ export const NotebookEditor: React.FC = () => {
                 onQuickAddPage={() => void handleQuickAddPage()}
                 onOpenTemplatePicker={() => setTemplatePickerOpen(true)}
                 onImportPdfPages={() => pdfFileInputRef.current?.click()}
+                onOpenSplitPicker={() => setSplitPickerOpen(true)}
                 onOpenCustomizePaper={() => setCustomizeOpen(true)}
                 onOpenSaveTemplate={() => setSaveTemplateOpen(true)}
                 onOpenExport={openExportModal}
@@ -2016,19 +2031,19 @@ export const NotebookEditor: React.FC = () => {
             </div>
           )}
 
-          {!zenMode && dockPosition !== 'left' && (
+          {!zenMode && embeddedPaneFocused && dockPosition !== 'left' && (
             <div className="pointer-events-none absolute left-3 top-1/2 z-20 -translate-y-1/2">
               <ProcreateSideSliders />
             </div>
           )}
 
           {/* Split-Screen Side-by-Side Workspace OR Infinite Whiteboard OR Scrollable Single Notebook */}
-          {splitPanesList ? (
+          {effectiveSplitPanesList ? (
             <div
               data-testid="split-editor-container"
               className="flex min-h-0 flex-1 overflow-hidden"
             >
-              {splitPanesList.map((pane) => renderSplitPane(pane))}
+              {effectiveSplitPanesList.map((pane) => renderSplitPane(pane))}
             </div>
           ) : isWhiteboard && activePage ? (
             <WhiteboardCanvas
@@ -2140,7 +2155,7 @@ export const NotebookEditor: React.FC = () => {
       </div>
 
       {/* Zone 3: Floating Movable Tool Dock & Bottom-Right Zoom Pill */}
-      {!zenMode && (
+      {!zenMode && embeddedPaneFocused && (
         <BottomDocks
           isWhiteboard={isWhiteboard}
           pageIndex={activePageIndex}
@@ -2338,6 +2353,11 @@ export const NotebookEditor: React.FC = () => {
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      <SplitWorkspacePickerModal
+        open={splitPickerOpen}
+        onClose={() => setSplitPickerOpen(false)}
       />
     </div>
   );

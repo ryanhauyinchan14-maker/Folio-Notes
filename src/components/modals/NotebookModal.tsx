@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, FileText, ImagePlus, Palette, Presentation, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, FileText, ImagePlus, Palette, Pin, Presentation, Tag, X } from 'lucide-react';
 import { DEFAULT_WHITEBOARD_PAPER } from '../../canvas/whiteboard';
 import { COVER_PRESETS } from '../../constants/covers';
 import {
@@ -14,6 +14,12 @@ import {
   resolveSlidePaperConfig,
 } from '../../slides/slidePresets';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  MAX_NOTEBOOK_TAGS,
+  getTagColorStyle,
+  normalizeTagLabel,
+  normalizeTagList,
+} from '../../utils/studioTags';
 import type {
   CoverConfig,
   Folder,
@@ -74,6 +80,7 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
   onClose,
 }) => {
   const customTemplates = useAppStore((s) => s.customTemplates);
+  const notebooks = useAppStore((s) => s.notebooks);
   const createNotebook = useAppStore((s) => s.createNotebook);
   const updateNotebookMeta = useAppStore((s) => s.updateNotebookMeta);
   const defaultPaperPattern = useAppStore((s) => s.defaultPaperPattern);
@@ -90,6 +97,9 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
   const [folderId, setFolderId] = useState<string | null>(defaultFolderId);
   const [allFolders, setAllFolders] = useState<Folder[]>([]);
   const [cover, setCover] = useState<CoverConfig>({ ...COVER_PRESETS[0].cover });
+  const [pinned, setPinned] = useState(false);
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagDraft, setTagDraft] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
     ALL_BUILT_IN_PAPER_VARIANTS[0].id,
   );
@@ -101,6 +111,22 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
     [open, editingNotebook],
   );
 
+  const suggestedTags = useMemo(() => {
+    const existingLower = new Set(tags.map((t) => t.toLowerCase()));
+    const pool = new Map<string, string>();
+    for (const nb of notebooks) {
+      for (const rawTag of nb.tags ?? []) {
+        const clean = normalizeTagLabel(rawTag);
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (!existingLower.has(lower) && !pool.has(lower)) {
+          pool.set(lower, clean);
+        }
+      }
+    }
+    return Array.from(pool.values()).slice(0, 6);
+  }, [notebooks, tags]);
+
   useEffect(() => {
     if (!open) return;
     void repository.getAllFolders().then(setAllFolders);
@@ -110,6 +136,9 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
       setMode(editingNotebook.mode ?? 'notebook');
       setFolderId(editingNotebook.folderId);
       setCover({ ...editingNotebook.cover });
+      setPinned(Boolean(editingNotebook.pinned));
+      setTags(normalizeTagList(editingNotebook.tags));
+      setTagDraft('');
     } else {
       const preferredPreset =
         ALL_BUILT_IN_PAPER_VARIANTS.find((b) => b.paper.pattern === defaultPaperPattern) ??
@@ -122,10 +151,24 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
       setCustomSlideHeight(1080);
       setFolderId(defaultFolderId);
       setCover({ ...COVER_PRESETS[0].cover });
+      setPinned(false);
+      setTags([]);
+      setTagDraft('');
       setSelectedTemplateId(preferredPreset.id);
     }
     setSaving(false);
   }, [open, editingNotebook, initialMode, defaultFolderId, defaultPaperPattern, defaultSlideSizePreset]);
+
+  const commitTag = (raw: string) => {
+    const clean = normalizeTagLabel(raw);
+    if (!clean) return;
+    setTags((prev) => normalizeTagList([...prev, clean]));
+    setTagDraft('');
+  };
+
+  const removeTag = (target: string) => {
+    setTags((prev) => prev.filter((t) => t.toLowerCase() !== target.toLowerCase()));
+  };
 
   if (!open) return null;
 
@@ -159,12 +202,15 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
             ? 'Untitled Whiteboard'
             : 'Untitled Board';
     const finalTitle = title.trim() || defaultUntitled;
+    const finalTags = normalizeTagList(tagDraft.trim() ? [...tags, tagDraft] : tags);
 
     if (editingNotebook) {
       await updateNotebookMeta(editingNotebook.id, {
         title: finalTitle,
         folderId,
         cover,
+        pinned,
+        tags: finalTags,
       });
       setSaving(false);
       onClose();
@@ -206,6 +252,8 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
       initialStrokes,
       initialTextboxes,
       initialImages,
+      pinned,
+      tags: finalTags,
       openImmediately: true,
     });
     setSaving(false);
@@ -268,6 +316,7 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
               <CoverPreview
                 cover={cover}
                 mode={mode}
+                pinned={pinned}
                 title={
                   title ||
                   (mode === 'slides'
@@ -421,6 +470,107 @@ export const NotebookModal: React.FC<NotebookModalProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Pin & Color-Coded Tags */}
+              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-tint)]/65 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="folio-section-label inline-flex items-center gap-1.5">
+                    <Tag className="h-3 w-3 text-[var(--crimson-500)]" />
+                    Tags ({tags.length}/{MAX_NOTEBOOK_TAGS})
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="notebook-modal-pin-toggle"
+                    aria-pressed={pinned}
+                    onClick={() => setPinned((p) => !p)}
+                    className={`folio-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                      pinned ? 'folio-glass-active' : 'folio-btn-secondary'
+                    }`}
+                  >
+                    <Pin className={`h-3 w-3 ${pinned ? 'fill-current' : ''}`} />
+                    <span>{pinned ? 'Pinned to Top' : 'Pin to Shelf'}</span>
+                  </button>
+                </div>
+
+                {tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tags.map((tag) => (
+                      <span
+                        key={tag}
+                        style={getTagColorStyle(tag)}
+                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                      >
+                        <span>#{tag}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove tag ${tag}`}
+                          onClick={() => removeTag(tag)}
+                          className="rounded-full p-0.5 hover:bg-black/10"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {tags.length < MAX_NOTEBOOK_TAGS && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      data-testid="notebook-tags-input"
+                      value={tagDraft}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val.includes(',')) {
+                          const parts = val.split(',');
+                          parts.slice(0, -1).forEach((part) => commitTag(part));
+                          setTagDraft(parts[parts.length - 1] ?? '');
+                        } else {
+                          setTagDraft(val);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && tagDraft.trim()) {
+                          e.preventDefault();
+                          commitTag(tagDraft);
+                        }
+                      }}
+                      placeholder="Add tag (press Enter)..."
+                      className="folio-input min-w-0 flex-1 rounded-lg px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      data-testid="notebook-tags-add-btn"
+                      onClick={() => commitTag(tagDraft)}
+                      disabled={!tagDraft.trim()}
+                      className="folio-btn-secondary folio-press rounded-lg px-2.5 py-1 text-[11px] font-semibold disabled:opacity-45"
+                    >
+                      Add
+                    </button>
+                  </div>
+                )}
+
+                {suggestedTags.length > 0 && tags.length < MAX_NOTEBOOK_TAGS && (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    <span className="text-[10px] font-semibold text-[var(--navy-600)]">
+                      Quick tags:
+                    </span>
+                    {suggestedTags.map((sug) => (
+                      <button
+                        key={sug}
+                        type="button"
+                        data-testid={`notebook-tag-suggestion-${sug}`}
+                        onClick={() => commitTag(sug)}
+                        style={getTagColorStyle(sug)}
+                        className="folio-press rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                      >
+                        + #{sug}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Cover Picker */}
