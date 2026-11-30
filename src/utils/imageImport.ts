@@ -1,7 +1,7 @@
 import type { PageImage, PaperConfig } from '../types/notes';
 import { createId } from './id';
 
-const MAX_LONGEST_EDGE = 2048;
+export const MAX_IMAGE_LONGEST_EDGE = 6144;
 
 const SUPPORTED_EXTENSIONS = /\.(png|jpe?g|webp|gif)$/i;
 
@@ -42,8 +42,8 @@ export async function processUploadedImage(file: Blob): Promise<{
   const origH = Math.max(1, img.naturalHeight || img.height);
   const maxEdge = Math.max(origW, origH);
 
-  // Keep images <= 2048px unmodified so PNG/WebP transparency & GIFs remain exact
-  if (maxEdge <= MAX_LONGEST_EDGE) {
+  // Keep images <= 6144px unmodified so PNG/WebP transparency, GIFs, and 4K/5K photos remain exact
+  if (maxEdge <= MAX_IMAGE_LONGEST_EDGE) {
     return {
       dataUrl: rawDataUrl,
       naturalWidth: origW,
@@ -51,7 +51,7 @@ export async function processUploadedImage(file: Blob): Promise<{
     };
   }
 
-  const scale = MAX_LONGEST_EDGE / maxEdge;
+  const scale = MAX_IMAGE_LONGEST_EDGE / maxEdge;
   const targetW = Math.max(1, Math.round(origW * scale));
   const targetH = Math.max(1, Math.round(origH * scale));
 
@@ -67,12 +67,14 @@ export async function processUploadedImage(file: Blob): Promise<{
     };
   }
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
-  // Preserve transparency for PNG/WebP/GIF; use compact JPEG for opaque photos
+  // Preserve transparency for PNG/WebP/GIF; use high-quality JPEG/WebP for opaque photos
   const isJpeg = file.type === 'image/jpeg' || file.type === 'image/jpg';
   const outMime = isJpeg ? 'image/jpeg' : file.type === 'image/webp' ? 'image/webp' : 'image/png';
-  const encoded = canvas.toDataURL(outMime, isJpeg ? 0.9 : 0.92);
+  const encoded = canvas.toDataURL(outMime, isJpeg || outMime === 'image/webp' ? 0.95 : undefined);
 
   return {
     dataUrl: encoded,
@@ -101,8 +103,8 @@ export function buildPlacedPageImage(params: {
     zIndex,
     unbounded = false,
   } = params;
-  const maxW = unbounded ? 480 : paper.width * 0.5;
-  const maxH = unbounded ? 480 : paper.height * 0.6;
+  const maxW = unbounded ? 960 : paper.width * 0.5;
+  const maxH = unbounded ? 720 : paper.height * 0.6;
   const fitScale = Math.min(maxW / naturalWidth, maxH / naturalHeight, 1);
 
   const width = Math.max(40, Math.round(naturalWidth * fitScale));

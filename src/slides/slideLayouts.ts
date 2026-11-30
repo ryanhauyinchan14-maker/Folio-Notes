@@ -1,8 +1,11 @@
 import type {
+  SlideChartElement,
+  SlideChartKind,
   SlideData,
   SlideImageElement,
   SlideShapeElement,
   SlideShapeKind,
+  SlideTableElement,
   SlideTextElement,
 } from '../types/notes';
 import { createId } from '../utils/id';
@@ -231,6 +234,82 @@ export function createSlideImageElement(
     shadow: true,
     zIndex,
     dataUrl: img.dataUrl,
+  };
+}
+
+export function createSlideTableElement(
+  rowsCount: number,
+  colsCount: number,
+  slideW: number,
+  slideH: number,
+  zIndex: number,
+): SlideTableElement {
+  const safeRows = Math.max(2, Math.min(8, rowsCount));
+  const safeCols = Math.max(2, Math.min(8, colsCount));
+  const width = Math.round(slideW * 0.56);
+  const height = Math.round(Math.min(slideH * 0.55, safeRows * 76 + 24));
+  const rows: string[][] = Array.from({ length: safeRows }, (_, r) =>
+    Array.from({ length: safeCols }, (_, c) =>
+      r === 0 ? `Header ${c + 1}` : `Cell ${r}.${c + 1}`,
+    ),
+  );
+
+  return {
+    id: createId(),
+    kind: 'table',
+    x: Math.round((slideW - width) / 2),
+    y: Math.round((slideH - height) / 2),
+    width,
+    height,
+    rotation: 0,
+    opacity: 1,
+    zIndex,
+    rows,
+    headerRow: true,
+    headerBgColor: '#072D59',
+    headerTextColor: '#FFFFFF',
+    cellBgColor: '#FFFFFF',
+    cellTextColor: '#072D59',
+    borderColor: '#CBD5E1',
+    fontSize: Math.max(16, Math.round(slideH * 0.022)),
+  };
+}
+
+const DEFAULT_CHART_COLORS = ['#072D59', '#FD6E88', '#0F766E', '#D97706'];
+
+export function createSlideChartElement(
+  chartKind: SlideChartKind,
+  slideW: number,
+  slideH: number,
+  zIndex: number,
+): SlideChartElement {
+  const width = Math.round(slideW * 0.52);
+  const height = Math.round(slideH * 0.54);
+  return {
+    id: createId(),
+    kind: 'chart',
+    x: Math.round((slideW - width) / 2),
+    y: Math.round((slideH - height) / 2),
+    width,
+    height,
+    rotation: 0,
+    opacity: 1,
+    zIndex,
+    chartKind,
+    title:
+      chartKind === 'pie'
+        ? 'Distribution Breakdown'
+        : chartKind === 'line'
+          ? 'Growth Trajectory'
+          : 'Quarterly Comparison',
+    data: [
+      { label: 'Q1', value: 32, color: DEFAULT_CHART_COLORS[0] },
+      { label: 'Q2', value: 54, color: DEFAULT_CHART_COLORS[1] },
+      { label: 'Q3', value: 48, color: DEFAULT_CHART_COLORS[2] },
+      { label: 'Q4', value: 78, color: DEFAULT_CHART_COLORS[3] },
+    ],
+    showValues: true,
+    showLegend: true,
   };
 }
 

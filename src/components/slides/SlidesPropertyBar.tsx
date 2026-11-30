@@ -1,25 +1,48 @@
 import React from 'react';
 import {
   AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalDistributeCenter,
   AlignLeft,
   AlignRight,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalDistributeCenter,
   ArrowDown,
   ArrowUp,
   Bold,
+  BookmarkPlus,
+  Check,
+  Columns,
   Copy,
   FlipHorizontal2,
   FlipVertical2,
+  Group,
   Italic,
   Lock,
+  Plus,
+  Rows,
+  Sparkles,
   Trash2,
   Underline,
+  Ungroup,
   Unlock,
 } from 'lucide-react';
-import type { SlideElement, SlideTransition } from '../../types/notes';
+import type { SlideAlignAxis } from '../../slides/slideAlignment';
+import type {
+  SlideAnimationKind,
+  SlideChartKind,
+  SlideElement,
+  SlideTransition,
+} from '../../types/notes';
 
 interface SlidesPropertyBarProps {
   selectedElement: SlideElement | null;
   selectedCount: number;
+  hasGroupedSelection?: boolean;
   transition: SlideTransition;
   onChangeTransition: (t: SlideTransition) => void;
   onOpenResize: () => void;
@@ -29,6 +52,11 @@ interface SlidesPropertyBarProps {
   onDuplicateSelected: () => void;
   onToggleLock: () => void;
   onDeleteSelected: () => void;
+  onAlignSelected?: (axis: SlideAlignAxis) => void;
+  onGroupSelected?: () => void;
+  onUngroupSelected?: () => void;
+  onSaveSelectedToLibrary?: () => void;
+  savedFeedback?: boolean;
 }
 
 const SLIDE_FONTS = [
@@ -41,6 +69,7 @@ const SLIDE_FONTS = [
 export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
   selectedElement,
   selectedCount,
+  hasGroupedSelection = false,
   transition,
   onChangeTransition,
   onOpenResize,
@@ -50,11 +79,20 @@ export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
   onDuplicateSelected,
   onToggleLock,
   onDeleteSelected,
+  onAlignSelected,
+  onGroupSelected,
+  onUngroupSelected,
+  onSaveSelectedToLibrary,
+  savedFeedback = false,
 }) => {
+  if (!selectedElement && selectedCount === 0) {
+    return null;
+  }
+
   return (
     <div
       data-testid="slides-property-bar"
-      className="flex min-h-[44px] flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-glass)] px-3 py-1.5 text-xs backdrop-blur-md"
+      className="folio-glassy-gradient-ribbon flex min-h-[44px] flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-1.5 text-xs"
     >
       {!selectedElement ? (
         <>
@@ -221,19 +259,92 @@ export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
                   className="h-6 w-7 cursor-pointer rounded"
                 />
               </label>
+                <label className="inline-flex items-center gap-1 font-semibold">
+                  <span>Radius</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={200}
+                    value={selectedElement.cornerRadius}
+                    onChange={(e) =>
+                      onUpdateElement({ cornerRadius: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="folio-input h-7 w-14 rounded-lg px-1.5 text-xs font-bold"
+                  />
+                </label>
+              </>
+            )}
+
+          {selectedElement.kind === 'graphic' && (
+            <>
+              <span className="rounded-lg bg-[var(--surface-tint)] px-2 py-1 text-[11px] font-bold text-[var(--navy-900)]">
+                {selectedElement.label}
+              </span>
               <label className="inline-flex items-center gap-1 font-semibold">
-                <span>Radius</span>
+                <span>Fill</span>
                 <input
-                  type="number"
-                  min={0}
-                  max={200}
-                  value={selectedElement.cornerRadius}
-                  onChange={(e) =>
-                    onUpdateElement({ cornerRadius: Math.max(0, Number(e.target.value) || 0) })
+                  type="color"
+                  aria-label="Graphic fill color"
+                  value={
+                    selectedElement.fillColor === 'transparent' || selectedElement.fillColor === 'none'
+                      ? '#DBF2FC'
+                      : selectedElement.fillColor
                   }
-                  className="folio-input h-7 w-14 rounded-lg px-1.5 text-xs font-bold"
+                  onChange={(e) => onUpdateElement({ fillColor: e.target.value })}
+                  className="h-6 w-7 cursor-pointer rounded"
                 />
               </label>
+              <label className="inline-flex items-center gap-1 font-semibold">
+                <span>Stroke</span>
+                <input
+                  type="color"
+                  aria-label="Graphic stroke color"
+                  value={
+                    selectedElement.strokeColor === 'transparent' ||
+                    selectedElement.strokeColor === 'none'
+                      ? '#072D59'
+                      : selectedElement.strokeColor
+                  }
+                  onChange={(e) => onUpdateElement({ strokeColor: e.target.value })}
+                  className="h-6 w-7 cursor-pointer rounded"
+                />
+              </label>
+              {selectedElement.accentColor !== undefined && (
+                <label className="inline-flex items-center gap-1 font-semibold">
+                  <span>Accent</span>
+                  <input
+                    type="color"
+                    aria-label="Graphic accent color"
+                    value={selectedElement.accentColor || '#FD6E88'}
+                    onChange={(e) => onUpdateElement({ accentColor: e.target.value })}
+                    className="h-6 w-7 cursor-pointer rounded"
+                  />
+                </label>
+              )}
+              <label className="inline-flex items-center gap-1 font-semibold">
+                <span>Stroke</span>
+                <input
+                  type="number"
+                  aria-label="Graphic stroke width"
+                  min={0}
+                  max={20}
+                  value={selectedElement.strokeWidth}
+                  onChange={(e) =>
+                    onUpdateElement({ strokeWidth: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="folio-input h-7 w-13 rounded-lg px-1.5 text-xs font-bold"
+                />
+              </label>
+              <button
+                type="button"
+                aria-label="Graphic shadow"
+                onClick={() => onUpdateElement({ shadow: !selectedElement.shadow })}
+                className={`h-7 rounded-lg px-2 font-semibold ${
+                  selectedElement.shadow ? 'folio-glass-active' : 'folio-btn-secondary'
+                }`}
+              >
+                Shadow
+              </button>
             </>
           )}
 
@@ -271,6 +382,119 @@ export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
             </>
           )}
 
+          {selectedElement.kind === 'table' && (
+            <>
+              <button
+                type="button"
+                data-testid="slides-table-add-row"
+                onClick={() => {
+                  const cols = selectedElement.rows[0]?.length ?? 2;
+                  onUpdateElement({
+                    rows: [
+                      ...selectedElement.rows,
+                      Array.from({ length: cols }, (_, c) => `Cell ${selectedElement.rows.length}.${c + 1}`),
+                    ],
+                  });
+                }}
+                className="folio-btn-secondary folio-press inline-flex h-7 items-center gap-1 rounded-lg px-2 font-semibold"
+              >
+                <Rows className="h-3 w-3 text-[var(--crimson-500)]" />
+                <span>+ Row</span>
+              </button>
+              <button
+                type="button"
+                data-testid="slides-table-add-col"
+                onClick={() => {
+                  onUpdateElement({
+                    rows: selectedElement.rows.map((row, r) => [
+                      ...row,
+                      r === 0 ? `Header ${row.length + 1}` : `Cell ${r}.${row.length + 1}`,
+                    ]),
+                  });
+                }}
+                className="folio-btn-secondary folio-press inline-flex h-7 items-center gap-1 rounded-lg px-2 font-semibold"
+              >
+                <Columns className="h-3 w-3 text-[var(--crimson-500)]" />
+                <span>+ Col</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateElement({ headerRow: !selectedElement.headerRow })}
+                className={`h-7 rounded-lg px-2 font-semibold ${
+                  selectedElement.headerRow
+                    ? 'folio-glass-active'
+                    : 'folio-btn-secondary'
+                }`}
+              >
+                Header Row
+              </button>
+            </>
+          )}
+
+          {selectedElement.kind === 'chart' && (
+            <>
+              <select
+                aria-label="Chart Type"
+                data-testid="slides-chart-kind-select"
+                value={selectedElement.chartKind}
+                onChange={(e) => onUpdateElement({ chartKind: e.target.value as SlideChartKind })}
+                className="folio-input h-7 rounded-lg px-2 text-xs font-bold"
+              >
+                <option value="bar">Bar Chart</option>
+                <option value="line">Line Chart</option>
+                <option value="pie">Pie Chart</option>
+              </select>
+              <input
+                type="text"
+                aria-label="Chart title"
+                data-testid="slides-chart-title-input"
+                value={selectedElement.title}
+                onChange={(e) => onUpdateElement({ title: e.target.value })}
+                className="folio-input h-7 w-40 rounded-lg px-2 text-xs font-semibold"
+              />
+              <button
+                type="button"
+                data-testid="slides-chart-add-point"
+                onClick={() =>
+                  onUpdateElement({
+                    data: [
+                      ...selectedElement.data,
+                      {
+                        label: `S${selectedElement.data.length + 1}`,
+                        value: Math.round(30 + (selectedElement.data.length * 13) % 60),
+                      },
+                    ],
+                  })
+                }
+                className="folio-btn-secondary folio-press inline-flex h-7 items-center gap-1 rounded-lg px-2 font-semibold"
+              >
+                <Plus className="h-3 w-3 text-[var(--crimson-500)]" />
+                <span>Point</span>
+              </button>
+            </>
+          )}
+
+          <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+
+          <label className="inline-flex items-center gap-1 font-semibold">
+            <Sparkles className="h-3 w-3 text-[var(--crimson-500)]" />
+            <span>Anim</span>
+            <select
+              aria-label="Entrance Animation"
+              data-testid="slides-animation-select"
+              value={selectedElement.animation ?? 'none'}
+              onChange={(e) =>
+                onUpdateElement({ animation: e.target.value as SlideAnimationKind })
+              }
+              className="folio-input h-7 rounded-lg px-2 text-xs font-semibold"
+            >
+              <option value="none">None</option>
+              <option value="fade">Fade In</option>
+              <option value="slide-up">Slide Up</option>
+              <option value="pop">Pop In</option>
+            </select>
+          </label>
+
           <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
 
           <label className="inline-flex items-center gap-1 font-semibold">
@@ -299,7 +523,132 @@ export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
       )}
 
       {selectedCount > 0 && (
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          {onAlignSelected && (
+            <div className="mr-1 flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0.5">
+              <button
+                type="button"
+                title="Align Left"
+                data-testid="slides-align-left"
+                onClick={() => onAlignSelected('left')}
+                className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+              >
+                <AlignStartVertical className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Align Center Horizontally"
+                data-testid="slides-align-center-x"
+                onClick={() => onAlignSelected('center-x')}
+                className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+              >
+                <AlignCenterVertical className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Align Right"
+                data-testid="slides-align-right"
+                onClick={() => onAlignSelected('right')}
+                className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+              >
+                <AlignEndVertical className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Align Top"
+                data-testid="slides-align-top"
+                onClick={() => onAlignSelected('top')}
+                className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+              >
+                <AlignStartHorizontal className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Align Middle Vertically"
+                data-testid="slides-align-center-y"
+                onClick={() => onAlignSelected('center-y')}
+                className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+              >
+                <AlignCenterHorizontal className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Align Bottom"
+                data-testid="slides-align-bottom"
+                onClick={() => onAlignSelected('bottom')}
+                className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+              >
+                <AlignEndHorizontal className="h-3.5 w-3.5" />
+              </button>
+              {selectedCount >= 3 && (
+                <>
+                  <button
+                    type="button"
+                    title="Distribute Horizontally"
+                    data-testid="slides-align-distribute-h"
+                    onClick={() => onAlignSelected('distribute-h')}
+                    className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+                  >
+                    <AlignHorizontalDistributeCenter className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Distribute Vertically"
+                    data-testid="slides-align-distribute-v"
+                    onClick={() => onAlignSelected('distribute-v')}
+                    className="folio-press flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface-tint)]"
+                  >
+                    <AlignVerticalDistributeCenter className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {selectedCount >= 2 && onGroupSelected && (
+            <button
+              type="button"
+              title="Group Elements (Ctrl+G)"
+              data-testid="slides-group-btn"
+              onClick={onGroupSelected}
+              className="folio-btn-secondary folio-press inline-flex h-7 items-center gap-1 rounded-lg px-2 font-semibold"
+            >
+              <Group className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+              <span>Group</span>
+            </button>
+          )}
+          {hasGroupedSelection && onUngroupSelected && (
+            <button
+              type="button"
+              title="Ungroup Elements (Ctrl+Shift+G)"
+              data-testid="slides-ungroup-btn"
+              onClick={onUngroupSelected}
+              className="folio-btn-secondary folio-press inline-flex h-7 items-center gap-1 rounded-lg px-2 font-semibold"
+            >
+              <Ungroup className="h-3.5 w-3.5 text-[var(--navy-900)]" />
+              <span>Ungroup</span>
+            </button>
+          )}
+
+          {onSaveSelectedToLibrary && (
+            <button
+              type="button"
+              title="Save Selected to My Saved Elements"
+              data-testid="slides-save-element-btn"
+              onClick={onSaveSelectedToLibrary}
+              className={`folio-press inline-flex h-7 items-center gap-1 rounded-lg px-2.5 font-bold ${
+                savedFeedback ? 'folio-glass-active' : 'folio-btn-secondary'
+              }`}
+            >
+              {savedFeedback ? (
+                <Check className="h-3.5 w-3.5 text-[var(--state-success)]" />
+              ) : (
+                <BookmarkPlus className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+              )}
+              <span>{savedFeedback ? 'Saved!' : 'Save'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             title="Bring Forward"

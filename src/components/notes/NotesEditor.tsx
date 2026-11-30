@@ -349,6 +349,49 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
     return () => document.removeEventListener('mousedown', onDocDown);
   }, [exportOpen]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (paneRole !== 'primary') return;
+      const st = useAppStore.getState();
+      if (st.splitPane && activeNotebook && st.activeNotebook?.id !== activeNotebook.id) {
+        return;
+      }
+      if (settingsOpen || splitPickerOpen || sketchModalOpen || flashcardsOpen || !editor) {
+        return;
+      }
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (['input', 'textarea', 'select'].includes(target.tagName.toLowerCase()) ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        editor.chain().focus().undo().run();
+      } else if (
+        (mod && e.key.toLowerCase() === 'y') ||
+        (mod && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        e.preventDefault();
+        editor.chain().focus().redo().run();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeNotebook?.id,
+    editor,
+    flashcardsOpen,
+    paneRole,
+    settingsOpen,
+    sketchModalOpen,
+    splitPickerOpen,
+  ]);
+
   const stats = useMemo(() => computeNoteStats(plainText), [plainText]);
   const outlineItems = useMemo(() => extractNoteOutline(noteJson), [noteJson]);
 

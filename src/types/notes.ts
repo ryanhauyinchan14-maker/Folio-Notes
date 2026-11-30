@@ -324,6 +324,8 @@ export interface SlideBackground {
 
 export type SlideTransition = 'none' | 'fade' | 'slide' | 'zoom';
 
+export type SlideAnimationKind = 'none' | 'fade' | 'slide-up' | 'pop';
+
 export type SlideShapeKind =
   | 'rect'
   | 'rounded-rect'
@@ -347,6 +349,8 @@ export interface SlideElementBase {
   zIndex: number;
   locked?: boolean;
   groupId?: string;
+  animation?: SlideAnimationKind;
+  animationOrder?: number;
 }
 
 export interface SlideTextElement extends SlideElementBase {
@@ -364,6 +368,8 @@ export interface SlideTextElement extends SlideElementBase {
   lineHeight: number;
   padding: number;
   borderRadius?: number;
+  letterSpacing?: number;
+  uppercase?: boolean;
 }
 
 export interface SlideShapeElement extends SlideElementBase {
@@ -389,7 +395,54 @@ export interface SlideImageElement extends SlideElementBase {
   shadow?: boolean;
 }
 
-export type SlideElement = SlideTextElement | SlideShapeElement | SlideImageElement;
+export interface SlideTableElement extends SlideElementBase {
+  kind: 'table';
+  rows: string[][];
+  headerRow: boolean;
+  headerBgColor: string;
+  headerTextColor: string;
+  cellBgColor: string;
+  cellTextColor: string;
+  borderColor: string;
+  fontSize: number;
+}
+
+export type SlideChartKind = 'bar' | 'line' | 'pie';
+
+export interface SlideChartDatum {
+  label: string;
+  value: number;
+  color?: string;
+}
+
+export interface SlideChartElement extends SlideElementBase {
+  kind: 'chart';
+  chartKind: SlideChartKind;
+  title: string;
+  data: SlideChartDatum[];
+  showValues?: boolean;
+  showLegend?: boolean;
+}
+
+export interface SlideGraphicElement extends SlideElementBase {
+  kind: 'graphic';
+  presetId: string;
+  label: string;
+  viewBox: string;
+  fillColor: string;
+  strokeColor: string;
+  strokeWidth: number;
+  accentColor?: string;
+  shadow?: boolean;
+}
+
+export type SlideElement =
+  | SlideTextElement
+  | SlideShapeElement
+  | SlideImageElement
+  | SlideTableElement
+  | SlideChartElement
+  | SlideGraphicElement;
 
 export interface SlideData {
   elements: SlideElement[];

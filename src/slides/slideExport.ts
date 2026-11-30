@@ -1,11 +1,15 @@
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import { drawCommittedStroke } from '../canvas/strokeRenderer';
+import { buildGraphicSvgDataUrl } from './canvaElementsCatalog';
 import type {
   Page,
   SlideBackground,
+  SlideChartElement,
+  SlideGraphicElement,
   SlideImageElement,
   SlideShapeElement,
+  SlideTableElement,
   SlideTextElement,
 } from '../types/notes';
 import { sanitizeExportFilename, triggerBlobDownload } from '../utils/exportNotebook';
@@ -126,7 +130,8 @@ function drawTextElement(ctx: CanvasRenderingContext2D, el: SlideTextElement): v
   ctx.textBaseline = 'top';
   const maxTextW = Math.max(20, el.width - el.padding * 2);
   const lineH = el.fontSize * (el.lineHeight || 1.3);
-  const paragraphs = el.text.split('\n');
+  const rawText = el.uppercase ? el.text.toUpperCase() : el.text;
+  const paragraphs = rawText.split('\n');
   let curY = el.padding;
 
   for (const para of paragraphs) {
@@ -159,6 +164,100 @@ function drawTextElement(ctx: CanvasRenderingContext2D, el: SlideTextElement): v
     ctx.fillText(line, alignX, curY);
     curY += lineH;
   }
+}
+
+function drawTableElement(ctx: CanvasRenderingContext2D, el: SlideTableElement): void {
+  const rows = el.rows.length > 0 ? el.rows : [['Cell']];
+  const cols = Math.max(1, rows[0]?.length ?? 1);
+  const cellW = el.width / cols;
+  const cellH = el.height / rows.length;
+  ctx.font = `600 ${el.fontSize || 16}px Inter, system-ui, sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  rows.forEach((row, rIdx) => {
+    const isHeader = el.headerRow && rIdx === 0;
+    for (let cIdx = 0; cIdx < cols; cIdx += 1) {
+      const rx = cIdx * cellW;
+      const ry = rIdx * cellH;
+      ctx.fillStyle = isHeader ? el.headerBgColor : el.cellBgColor;
+      ctx.fillRect(rx, ry, cellW, cellH);
+      ctx.strokeStyle = el.borderColor || '#CBD5E1';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx, ry, cellW, cellH);
+      ctx.fillStyle = isHeader ? el.headerTextColor : el.cellTextColor;
+      ctx.fillText(row[cIdx] ?? '', rx + 10, ry + cellH / 2, Math.max(20, cellW - 20));
+    }
+  });
+}
+
+function drawChartElement(ctx: CanvasRenderingContext2D, el: SlideChartElement): void {
+  drawRoundedPath(ctx, 0, 0, el.width, el.height, 18);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#072D59';
+  ctx.font = '700 22px Plus Jakarta Sans, sans-serif';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  ctx.fillText(el.title || 'Chart', 24, 18, Math.max(40, el.width - 48));
+
+  const data = el.data ?? [];
+  if (data.length === 0) return;
+  const padX = 32;
+  const topY = 64;
+  const plotW = Math.max(40, el.width - padX * 2);
+  const plotH = Math.max(40, el.height - topY - 46);
+  const maxVal = Math.max(1, ...data.map((d) => Math.max(0, d.value)));
+  const palette = ['#072D59', '#FD6E88', '#0F766E', '#D97706', '#2563EB'];
+
+  if (el.chartKind === 'pie') {
+    const total = Math.max(1, data.reduce((s, d) => s + Math.max(0, d.value), 0));
+    const cx = el.width / 2;
+    const cy = topY + plotH / 2;
+    const radius = Math.max(20, Math.min(plotW, plotH) * 0.42);
+    let angle = -Math.PI / 2;
+    data.forEach((d, idx) => {
+      const slice = (Math.max(0, d.value) / total) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radius, angle, angle + slice);
+      ctx.closePath();
+      ctx.fillStyle = d.color || palette[idx % palette.length];
+      ctx.fill();
+      angle += slice;
+    });
+    return;
+  }
+
+  if (el.chartKind === 'line') {
+    ctx.strokeStyle = '#FD6E88';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    data.forEach((d, idx) => {
+      const px = padX + (plotW * (idx + 0.5)) / data.length;
+      const py = topY + plotH - (Math.max(0, d.value) / maxVal) * (plotH - 12);
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    return;
+  }
+
+  // Bar
+  const slotW = plotW / data.length;
+  const barW = Math.max(16, slotW * 0.56);
+  data.forEach((d, idx) => {
+    const bh = (Math.max(0, d.value) / maxVal) * (plotH - 12);
+    const bx = padX + idx * slotW + (slotW - barW) / 2;
+    const by = topY + plotH - bh;
+    ctx.fillStyle = d.color || palette[idx % palette.length];
+    drawRoundedPath(ctx, bx, by, barW, bh, 8);
+    ctx.fill();
+  });
 }
 
 export async function renderSlideToCanvas(
@@ -195,8 +294,17 @@ export async function renderSlideToCanvas(
 
     if (el.kind === 'shape') {
       drawShape(ctx, el);
+    } else if (el.kind === 'graphic') {
+      const svgImg = await loadHtmlImage(buildGraphicSvgDataUrl(el as SlideGraphicElement));
+      if (svgImg) {
+        ctx.drawImage(svgImg, 0, 0, el.width, el.height);
+      }
     } else if (el.kind === 'text') {
       drawTextElement(ctx, el);
+    } else if (el.kind === 'table') {
+      drawTableElement(ctx, el);
+    } else if (el.kind === 'chart') {
+      drawChartElement(ctx, el);
     } else if (el.kind === 'image') {
       const htmlImg = await loadHtmlImage((el as SlideImageElement).dataUrl);
       if (htmlImg) {

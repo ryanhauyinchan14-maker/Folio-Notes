@@ -141,6 +141,17 @@ export function buildSearchSnippetFromPages(pages: Page[], isLocked?: boolean): 
         for (const el of page.slideData.elements) {
           if (el && el.kind === 'text' && typeof el.text === 'string') {
             pushChunk(el.text);
+          } else if (el && el.kind === 'table' && Array.isArray(el.rows)) {
+            for (const row of el.rows) {
+              pushChunk(row.join(' '));
+            }
+          } else if (el && el.kind === 'chart') {
+            pushChunk(el.title);
+            for (const pt of el.data ?? []) {
+              pushChunk(pt.label);
+            }
+          } else if (el && el.kind === 'graphic' && typeof el.label === 'string') {
+            pushChunk(el.label);
           }
           if (totalLen >= MAX_SEARCH_SNIPPET_LENGTH) break;
         }

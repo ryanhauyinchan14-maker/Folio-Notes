@@ -1,10 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { RotateCw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookmarkPlus,
+  CopyPlus,
+  MoreHorizontal,
+  RotateCw,
+  Trash2,
+} from 'lucide-react';
 import { getFreehandStrokeOutline, outlineToSvgPath } from '../../canvas/strokeRenderer';
+import { expandSlideSelectionWithGroups } from '../../slides/slideAlignment';
 import { useAppStore } from '../../store/useAppStore';
 import type { SlideBackground, SlideData, SlideElement, Stroke, StrokePoint } from '../../types/notes';
 import { createId } from '../../utils/id';
 import { getCssFallbackZoomFactor } from '../../utils/uiZoom';
+import { SlideContextMenu, type SlideContextMenuState } from './SlideContextMenu';
 import { SlideElementNode } from './SlideElementNode';
 
 interface SlideStageCanvasProps {
@@ -16,9 +24,25 @@ interface SlideStageCanvasProps {
   drawMode: boolean;
   drawColor: string;
   drawSize: number;
+  canPaste?: boolean;
+  hasGroupedSelection?: boolean;
   onSelectIds: (ids: string[]) => void;
   onStartEditText: (id: string | null) => void;
   onChangeSlideData: (next: SlideData, commitHistory?: boolean) => void;
+  onCopySelected?: () => void;
+  onPasteClipboard?: () => void;
+  onDuplicateSelected?: () => void;
+  onDeleteSelected?: () => void;
+  onExpandFullWidth?: () => void;
+  onSetFullSlide?: () => void;
+  onBringForward?: () => void;
+  onSendBackward?: () => void;
+  onGroupSelected?: () => void;
+  onUngroupSelected?: () => void;
+  onSaveSelectedToLibrary?: () => void;
+  onToggleLock?: () => void;
+  onAddTextBox?: () => void;
+  onSelectAll?: () => void;
 }
 
 export function resolveSlideBgStyle(bg: SlideBackground): React.CSSProperties {
@@ -44,9 +68,25 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
   drawMode,
   drawColor,
   drawSize,
+  canPaste = false,
+  hasGroupedSelection = false,
   onSelectIds,
   onStartEditText,
   onChangeSlideData,
+  onCopySelected,
+  onPasteClipboard,
+  onDuplicateSelected,
+  onDeleteSelected,
+  onExpandFullWidth,
+  onSetFullSlide,
+  onBringForward,
+  onSendBackward,
+  onGroupSelected,
+  onUngroupSelected,
+  onSaveSelectedToLibrary,
+  onToggleLock,
+  onAddTextBox,
+  onSelectAll,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [stageScale, setStageScale] = useState(0.5);
@@ -54,6 +94,7 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
   const [snapGuides, setSnapGuides] = useState<{ x?: number; y?: number }>({});
   const [liveAngle, setLiveAngle] = useState<number | null>(null);
   const [activePoints, setActivePoints] = useState<StrokePoint[] | null>(null);
+  const [contextMenu, setContextMenu] = useState<SlideContextMenuState | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const effectiveScale = stageScale * userZoom;
@@ -100,37 +141,85 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
   }, [slideWidth, slideHeight]);
 
   const sortedElements = [...slideData.elements].sort((a, b) => a.zIndex - b.zIndex);
-  const singleSelected =
-    selectedIds.length === 1
-      ? sortedElements.find((el) => el.id === selectedIds[0]) ?? null
-      : null;
+  const selectedElements = useMemo(
+    () => sortedElements.filter((el) => selectedIds.includes(el.id)),
+    [selectedIds, sortedElements],
+  );
+  const singleSelected = selectedElements.length === 1 ? selectedElements[0] : null;
+  const selectionBounds = useMemo(() => {
+    if (selectedElements.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const el of selectedElements) {
+      if (el.x < minX) minX = el.x;
+      if (el.y < minY) minY = el.y;
+      if (el.x + el.width > maxX) maxX = el.x + el.width;
+      if (el.y + el.height > maxY) maxY = el.y + el.height;
+    }
+    return { minX, minY, maxX, maxY };
+  }, [selectedElements]);
+  const anySelectedLocked = selectedElements.some((el) => Boolean(el.locked));
+
+  const pruneEmptyTextboxes = (
+    data: SlideData,
+    keepEditingId: string | null = null,
+  ): { nextData: SlideData; removedIds: Set<string> } => {
+    const removedIds = new Set<string>();
+    const nextElements = data.elements.filter((item) => {
+      if (
+        item.kind === 'text' &&
+        !item.locked &&
+        item.id !== keepEditingId &&
+        item.text.trim() === ''
+      ) {
+        removedIds.add(item.id);
+        return false;
+      }
+      return true;
+    });
+    return {
+      nextData: removedIds.size > 0 ? { ...data, elements: nextElements } : data,
+      removedIds,
+    };
+  };
 
   const startMoveElements = (e: React.PointerEvent, anchorEl: SlideElement) => {
     if (drawMode || anchorEl.locked) return;
     e.stopPropagation();
+
+    let workingData = slideData;
+    if (editingTextId && editingTextId !== anchorEl.id) {
+      onStartEditText(null);
+      const { nextData, removedIds } = pruneEmptyTextboxes(slideData, null);
+      if (removedIds.size > 0) {
+        workingData = nextData;
+        onChangeSlideData(nextData, true);
+      }
+    }
+
     const isAlreadySelected = selectedIds.includes(anchorEl.id);
-    const activeSelection = e.shiftKey
+    const rawSelection = e.shiftKey
       ? isAlreadySelected
         ? selectedIds.filter((id) => id !== anchorEl.id)
         : [...selectedIds, anchorEl.id]
       : isAlreadySelected
         ? selectedIds
         : [anchorEl.id];
+    const activeSelection = expandSlideSelectionWithGroups(workingData.elements, rawSelection);
     onSelectIds(activeSelection);
-    if (editingTextId && editingTextId !== anchorEl.id) {
-      onStartEditText(null);
-    }
 
     const startX = e.clientX;
     const startY = e.clientY;
     const zoomFactor = getCssFallbackZoomFactor();
     const scale = Math.max(0.1, effectiveScale);
     const initialMap = new Map(
-      slideData.elements
+      workingData.elements
         .filter((el) => activeSelection.includes(el.id) && !el.locked)
         .map((el) => [el.id, { x: el.x, y: el.y }]),
     );
-    let latestData = slideData;
+    let latestData = workingData;
 
     dragCleanupRef.current?.();
     const onMove = (ev: PointerEvent) => {
@@ -373,7 +462,7 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
           data-testid="slide-rotate-handle"
           onPointerDown={(ev) => startRotateElement(ev, el)}
           style={{ left: '50%', bottom: -34, transform: 'translateX(-50%)' }}
-          className="absolute z-30 flex h-6 w-6 cursor-grab items-center justify-center rounded-full border border-[var(--crimson-500)] bg-white text-[var(--navy-900)] shadow"
+          className="absolute z-30 flex h-6 w-6 cursor-grab items-center justify-center rounded-full border border-[var(--crimson-500)] bg-[var(--surface-elevated)] text-[var(--navy-900)] shadow"
         >
           <RotateCw className="h-3 w-3" />
         </button>
@@ -394,10 +483,20 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
       ref={viewportRef}
       data-testid="slide-stage-viewport"
       onClick={() => {
+        setContextMenu(null);
         onSelectIds([]);
         onStartEditText(null);
+        const { nextData, removedIds } = pruneEmptyTextboxes(slideData, null);
+        if (removedIds.size > 0) {
+          onChangeSlideData(nextData, true);
+        }
       }}
-      className={`relative flex min-h-0 flex-1 items-center justify-center p-5 ${
+      onContextMenu={(e) => {
+        if (drawMode) return;
+        e.preventDefault();
+        setContextMenu({ clientX: e.clientX, clientY: e.clientY, target: 'canvas' });
+      }}
+      className={`folio-slides-stage relative flex min-h-0 flex-1 items-center justify-center p-5 ${
         userZoom > 1 ? 'overflow-auto' : 'overflow-hidden'
       }`}
     >
@@ -406,7 +505,7 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
           width: `${Math.round(slideWidth * effectiveScale)}px`,
           height: `${Math.round(slideHeight * effectiveScale)}px`,
         }}
-        className="relative shrink-0 shadow-[0_18px_48px_rgba(7,45,89,0.18)]"
+        className="relative shrink-0 shadow-[0_10px_32px_rgba(15,20,15,0.10)]"
       >
         <div
           data-testid="slide-stage-surface"
@@ -423,13 +522,13 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
           {snapGuides.x !== undefined && (
             <div
               style={{ left: `${snapGuides.x}px` }}
-              className="pointer-events-none absolute inset-y-0 z-40 w-[2px] bg-[#EC4899]"
+              className="pointer-events-none absolute inset-y-0 z-40 w-[2px] bg-[var(--crimson-500)]"
             />
           )}
           {snapGuides.y !== undefined && (
             <div
               style={{ top: `${snapGuides.y}px` }}
-              className="pointer-events-none absolute inset-x-0 z-40 h-[2px] bg-[#EC4899]"
+              className="pointer-events-none absolute inset-x-0 z-40 h-[2px] bg-[var(--crimson-500)]"
             />
           )}
 
@@ -441,10 +540,23 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
                 key={el.id}
                 data-testid={`slide-element-${el.id}`}
                 onClick={(e) => e.stopPropagation()}
-                onPointerDown={(e) => startMoveElements(e, el)}
+                onPointerDown={(e) => {
+                  setContextMenu(null);
+                  startMoveElements(e, el);
+                }}
+                onContextMenu={(e) => {
+                  if (drawMode) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!selectedIds.includes(el.id)) {
+                    const expanded = expandSlideSelectionWithGroups(slideData.elements, [el.id]);
+                    onSelectIds(expanded);
+                  }
+                  setContextMenu({ clientX: e.clientX, clientY: e.clientY, target: 'element' });
+                }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  if (el.kind === 'text' && !el.locked) {
+                  if ((el.kind === 'text' || el.kind === 'table') && !el.locked) {
                     onSelectIds([el.id]);
                     onStartEditText(el.id);
                   }
@@ -460,7 +572,7 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
                 }}
                 className={`absolute select-none ${
                   drawMode ? 'pointer-events-none' : 'cursor-move'
-                } ${isSelected ? 'ring-2 ring-[var(--crimson-500)]' : 'hover:ring-1 hover:ring-[#072D59]/30'}`}
+                } ${isSelected ? 'ring-2 ring-[var(--crimson-500)]' : 'hover:ring-1 hover:ring-[var(--crimson-500)]/45'}`}
               >
                 <SlideElementNode
                   element={el}
@@ -478,9 +590,24 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
                       false,
                     )
                   }
+                  onUpdateElement={(patch) =>
+                    onChangeSlideData(
+                      {
+                        ...slideData,
+                        elements: slideData.elements.map((item) =>
+                          item.id === el.id ? ({ ...item, ...patch } as SlideElement) : item,
+                        ),
+                      },
+                      true,
+                    )
+                  }
                   onFinishEdit={() => {
                     onStartEditText(null);
-                    onChangeSlideData(slideData, true);
+                    const { nextData, removedIds } = pruneEmptyTextboxes(slideData, null);
+                    onChangeSlideData(nextData, true);
+                    if (removedIds.size > 0) {
+                      onSelectIds(selectedIds.filter((id) => !removedIds.has(id)));
+                    }
                   }}
                 />
                 {isSelected && singleSelected?.id === el.id && !isEditing && renderHandles(el)}
@@ -524,7 +651,106 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
             )}
           </svg>
         </div>
+
+        {/* Canva-Style Floating Quick-Action Pill on Left-Click Selection */}
+        {selectionBounds && !editingTextId && !drawMode && (
+          <div
+            data-testid="slide-element-floating-bar"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              left: `${Math.max(
+                84,
+                Math.min(
+                  Math.max(84, slideWidth * effectiveScale - 84),
+                  ((selectionBounds.minX + selectionBounds.maxX) / 2) * effectiveScale,
+                ),
+              )}px`,
+              top: `${Math.max(8, selectionBounds.minY * effectiveScale - 42)}px`,
+              transform: 'translateX(-50%)',
+            }}
+            className="folio-popover absolute z-40 flex items-center gap-0.5 rounded-full px-1.5 py-1 text-[var(--navy-900)]"
+          >
+            {onDuplicateSelected && (
+              <button
+                type="button"
+                title="Duplicate (Ctrl+D)"
+                aria-label="Duplicate selected"
+                data-testid="slide-floating-duplicate-btn"
+                onClick={onDuplicateSelected}
+                className="folio-press flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--surface-tint)]"
+              >
+                <CopyPlus className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onSaveSelectedToLibrary && (
+              <button
+                type="button"
+                title="Save to My Elements"
+                aria-label="Save selected to library"
+                data-testid="slide-floating-save-btn"
+                onClick={onSaveSelectedToLibrary}
+                className="folio-press flex h-7 w-7 items-center justify-center rounded-full text-[var(--crimson-500)] hover:bg-[var(--surface-tint)]"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onDeleteSelected && (
+              <button
+                type="button"
+                title="Delete (Del)"
+                aria-label="Delete selected"
+                data-testid="slide-floating-delete-btn"
+                onClick={onDeleteSelected}
+                className="folio-press flex h-7 w-7 items-center justify-center rounded-full text-[var(--state-danger-text)] hover:bg-[var(--state-danger-bg)]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              title="More actions"
+              aria-label="More element actions"
+              data-testid="slide-element-more-btn"
+              onClick={(e) => {
+                const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                setContextMenu({
+                  clientX: rect.left,
+                  clientY: rect.bottom + 6,
+                  target: 'element',
+                });
+              }}
+              className="folio-press flex h-7 w-7 items-center justify-center rounded-full hover:bg-[var(--surface-tint)]"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
+
+      <SlideContextMenu
+        menu={contextMenu}
+        selectedCount={selectedElements.length}
+        hasGroupedSelection={hasGroupedSelection}
+        isLocked={anySelectedLocked}
+        canPaste={canPaste}
+        onCopy={onCopySelected}
+        onPaste={onPasteClipboard}
+        onDuplicate={onDuplicateSelected}
+        onDelete={onDeleteSelected}
+        onExpandFullWidth={onExpandFullWidth}
+        onSetFullSlide={onSetFullSlide}
+        onBringForward={onBringForward}
+        onSendBackward={onSendBackward}
+        onGroup={onGroupSelected}
+        onUngroup={onUngroupSelected}
+        onSaveToLibrary={onSaveSelectedToLibrary}
+        onToggleLock={onToggleLock}
+        onAddTextBox={onAddTextBox}
+        onSelectAll={onSelectAll}
+        onClose={() => setContextMenu(null)}
+      />
 
       {userZoom !== 1 && (
         <div

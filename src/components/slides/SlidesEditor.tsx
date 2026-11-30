@@ -14,11 +14,37 @@ import {
   Sparkles,
   Undo2,
 } from 'lucide-react';
+import { exportSlidesAsPptx } from '../../slides/pptxExport';
+import {
+  CANVA_COMPOUND_PRESET_MAP,
+  CANVA_GRAPHIC_PRESET_MAP,
+  createCompoundCanvaElements,
+  createSlideGraphicElement,
+} from '../../slides/canvaElementsCatalog';
+import {
+  instantiateSavedCustomElements,
+  saveCustomElementPreset,
+  type SavedSlideElementRecord,
+} from '../../slides/savedSlideElements';
+import {
+  applyThemePaletteToSlideData,
+  type PresentationTemplateDeck,
+  type PresentationThemePalette,
+} from '../../slides/presentationTemplates';
+import {
+  alignOrDistributeSlideElements,
+  expandSlideSelectionWithGroups,
+  groupSlideElements,
+  ungroupSlideElements,
+  type SlideAlignAxis,
+} from '../../slides/slideAlignment';
 import { exportSlidesAsPdf, exportSlidesAsPngZip } from '../../slides/slideExport';
 import {
+  createSlideChartElement,
   createSlideImageElement,
   createSlideLayout,
   createSlideShapeElement,
+  createSlideTableElement,
   createSlideTextElement,
   type SlideLayoutId,
 } from '../../slides/slideLayouts';
@@ -26,6 +52,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { generateFlashcardsFromSlides } from '../../study/flashcardsEngine';
 import type {
   SlideBackground,
+  SlideChartKind,
   SlideData,
   SlideElement,
   SlideShapeKind,
@@ -119,9 +146,13 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   const [drawMode, setDrawMode] = useState(false);
   const [drawColor, setDrawColor] = useState('#FD6E88');
   const [drawSize, setDrawSize] = useState(6);
+  const [savedElementsVersion, setSavedElementsVersion] = useState(0);
+  const [elementSavedToast, setElementSavedToast] = useState(false);
+  const [copiedElements, setCopiedElements] = useState<SlideElement[]>([]);
 
   const [undoHistory, setUndoHistory] = useState<Array<{ pageId: string; data: SlideData }>>([]);
   const [redoHistory, setRedoHistory] = useState<Array<{ pageId: string; data: SlideData }>>([]);
+  const pendingHistoryBaselineRef = useRef<{ pageId: string; data: SlideData } | null>(null);
 
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const uploadImgInputRef = useRef<HTMLInputElement | null>(null);
@@ -130,6 +161,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   useEffect(() => {
     setSelectedIds([]);
     setEditingTextId(null);
+    pendingHistoryBaselineRef.current = null;
   }, [activeSlide?.id]);
 
   useEffect(() => {
@@ -146,10 +178,30 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   const applySlideDataChange = useCallback(
     (nextData: SlideData, commitHistory = true) => {
       if (!activeSlide) return;
-      if (commitHistory) {
+      if (!commitHistory) {
+        if (
+          !pendingHistoryBaselineRef.current ||
+          pendingHistoryBaselineRef.current.pageId !== activeSlide.id
+        ) {
+          pendingHistoryBaselineRef.current = {
+            pageId: activeSlide.id,
+            data: structuredClone(currentSlideData),
+          };
+        }
+        saveSlidePageData(activeSlide.id, nextData);
+        return;
+      }
+
+      const baseline =
+        pendingHistoryBaselineRef.current?.pageId === activeSlide.id
+          ? pendingHistoryBaselineRef.current.data
+          : structuredClone(currentSlideData);
+      pendingHistoryBaselineRef.current = null;
+
+      if (JSON.stringify(baseline) !== JSON.stringify(nextData)) {
         setUndoHistory((prev) => [
           ...prev.slice(-24),
-          { pageId: activeSlide.id, data: structuredClone(currentSlideData) },
+          { pageId: activeSlide.id, data: baseline },
         ]);
         setRedoHistory([]);
       }
@@ -161,9 +213,14 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   const handleUndo = useCallback(() => {
     const last = undoHistory[undoHistory.length - 1];
     if (!last) return;
+    pendingHistoryBaselineRef.current = null;
+    setEditingTextId(null);
     const targetPage = pages.find((p) => p.id === last.pageId);
     if (targetPage?.slideData) {
-      setRedoHistory((prev) => [...prev, { pageId: last.pageId, data: targetPage.slideData! }]);
+      setRedoHistory((prev) => [
+        ...prev,
+        { pageId: last.pageId, data: structuredClone(targetPage.slideData!) },
+      ]);
     }
     setUndoHistory((prev) => prev.slice(0, -1));
     saveSlidePageData(last.pageId, last.data);
@@ -172,9 +229,14 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   const handleRedo = useCallback(() => {
     const next = redoHistory[redoHistory.length - 1];
     if (!next) return;
+    pendingHistoryBaselineRef.current = null;
+    setEditingTextId(null);
     const targetPage = pages.find((p) => p.id === next.pageId);
     if (targetPage?.slideData) {
-      setUndoHistory((prev) => [...prev, { pageId: next.pageId, data: targetPage.slideData! }]);
+      setUndoHistory((prev) => [
+        ...prev,
+        { pageId: next.pageId, data: structuredClone(targetPage.slideData!) },
+      ]);
     }
     setRedoHistory((prev) => prev.slice(0, -1));
     saveSlidePageData(next.pageId, next.data);
@@ -199,7 +261,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     const clones = currentSlideData.elements
       .filter((el) => selectedIds.includes(el.id))
       .map((el, i) => ({
-        ...el,
+        ...structuredClone(el),
         id: createId(),
         x: el.x + 28,
         y: el.y + 28,
@@ -212,12 +274,161 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     setSelectedIds(clones.map((c) => c.id));
   }, [applySlideDataChange, currentSlideData, selectedIds]);
 
+  const copySelectedElements = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const picked = currentSlideData.elements
+      .filter((el) => selectedIds.includes(el.id))
+      .map((el) => structuredClone(el));
+    if (picked.length > 0) {
+      setCopiedElements(picked);
+    }
+  }, [currentSlideData.elements, selectedIds]);
+
+  const pasteCopiedElements = useCallback(() => {
+    if (copiedElements.length === 0) return;
+    const maxZ = currentSlideData.elements.reduce((m, e) => Math.max(m, e.zIndex), 0);
+    const groupMap = new Map<string, string>();
+    const clones = copiedElements.map((el, idx) => {
+      let nextGroupId: string | undefined = undefined;
+      if (el.groupId) {
+        if (!groupMap.has(el.groupId)) {
+          groupMap.set(el.groupId, createId());
+        }
+        nextGroupId = groupMap.get(el.groupId);
+      }
+      return {
+        ...structuredClone(el),
+        id: createId(),
+        x: el.x + 28,
+        y: el.y + 28,
+        zIndex: maxZ + idx + 1,
+        groupId: nextGroupId,
+      };
+    });
+    applySlideDataChange(
+      { ...currentSlideData, elements: [...currentSlideData.elements, ...clones] },
+      true,
+    );
+    setSelectedIds(clones.map((c) => c.id));
+  }, [applySlideDataChange, copiedElements, currentSlideData]);
+
+  const handleExpandFullWidth = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const idSet = new Set(selectedIds);
+    applySlideDataChange(
+      {
+        ...currentSlideData,
+        elements: currentSlideData.elements.map((el) =>
+          idSet.has(el.id) && !el.locked ? { ...el, x: 0, width: slideW } : el,
+        ),
+      },
+      true,
+    );
+  }, [applySlideDataChange, currentSlideData, selectedIds, slideW]);
+
+  const handleSetFullSlide = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const idSet = new Set(selectedIds);
+    applySlideDataChange(
+      {
+        ...currentSlideData,
+        elements: currentSlideData.elements.map((el) =>
+          idSet.has(el.id) && !el.locked
+            ? { ...el, x: 0, y: 0, width: slideW, height: slideH }
+            : el,
+        ),
+      },
+      true,
+    );
+  }, [applySlideDataChange, currentSlideData, selectedIds, slideH, slideW]);
+
+  const handleBringForwardSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const idSet = new Set(selectedIds);
+    applySlideDataChange(
+      {
+        ...currentSlideData,
+        elements: currentSlideData.elements.map((el) =>
+          idSet.has(el.id) ? { ...el, zIndex: el.zIndex + 1 } : el,
+        ),
+      },
+      true,
+    );
+  }, [applySlideDataChange, currentSlideData, selectedIds]);
+
+  const handleSendBackwardSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const idSet = new Set(selectedIds);
+    applySlideDataChange(
+      {
+        ...currentSlideData,
+        elements: currentSlideData.elements.map((el) =>
+          idSet.has(el.id) ? { ...el, zIndex: Math.max(1, el.zIndex - 1) } : el,
+        ),
+      },
+      true,
+    );
+  }, [applySlideDataChange, currentSlideData, selectedIds]);
+
+  const handleToggleLockSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const idSet = new Set(selectedIds);
+    const anyUnlocked = currentSlideData.elements.some((el) => idSet.has(el.id) && !el.locked);
+    applySlideDataChange(
+      {
+        ...currentSlideData,
+        elements: currentSlideData.elements.map((el) =>
+          idSet.has(el.id) ? { ...el, locked: anyUnlocked } : el,
+        ),
+      },
+      true,
+    );
+  }, [applySlideDataChange, currentSlideData, selectedIds]);
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedIds(currentSlideData.elements.map((el) => el.id));
+  }, [currentSlideData.elements]);
+
+  const handleGroupSelected = useCallback(() => {
+    if (selectedIds.length < 2) return;
+    const nextEls = groupSlideElements(currentSlideData.elements, selectedIds);
+    applySlideDataChange({ ...currentSlideData, elements: nextEls }, true);
+    setSelectedIds(expandSlideSelectionWithGroups(nextEls, selectedIds));
+  }, [applySlideDataChange, currentSlideData, selectedIds]);
+
+  const handleUngroupSelected = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    const nextEls = ungroupSlideElements(currentSlideData.elements, selectedIds);
+    applySlideDataChange({ ...currentSlideData, elements: nextEls }, true);
+  }, [applySlideDataChange, currentSlideData, selectedIds]);
+
+  const handleAlignSelected = useCallback(
+    (axis: SlideAlignAxis) => {
+      if (selectedIds.length === 0) return;
+      const nextEls = alignOrDistributeSlideElements(
+        currentSlideData.elements,
+        selectedIds,
+        axis,
+        slideW,
+        slideH,
+      );
+      applySlideDataChange({ ...currentSlideData, elements: nextEls }, true);
+    },
+    [applySlideDataChange, currentSlideData, selectedIds, slideH, slideW],
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (paneRole !== 'primary') return;
+      const storeState = useAppStore.getState();
+      if (storeState.splitPane && activeNotebook && storeState.activeNotebook?.id !== activeNotebook.id) {
+        return;
+      }
       if (presentOpen || sizeModalOpen || settingsOpen) return;
-      const target = e.target as HTMLElement | null;
+      const target = e.target;
       if (
-        target &&
+        target instanceof HTMLElement &&
         (['input', 'textarea', 'select'].includes(target.tagName.toLowerCase()) ||
           target.isContentEditable)
       ) {
@@ -230,6 +441,21 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
       } else if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
         e.preventDefault();
         handleRedo();
+      } else if (mod && e.key.toLowerCase() === 'g' && e.shiftKey) {
+        e.preventDefault();
+        handleUngroupSelected();
+      } else if (mod && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        handleGroupSelected();
+      } else if (mod && e.key.toLowerCase() === 'c' && selectedIds.length > 0) {
+        e.preventDefault();
+        copySelectedElements();
+      } else if (mod && e.key.toLowerCase() === 'v' && copiedElements.length > 0) {
+        e.preventDefault();
+        pasteCopiedElements();
+      } else if (mod && e.key.toLowerCase() === 'a' && currentSlideData.elements.length > 0) {
+        e.preventDefault();
+        handleSelectAll();
       } else if (mod && e.key.toLowerCase() === 'd' && selectedIds.length > 0) {
         e.preventDefault();
         duplicateSelectedElements();
@@ -244,10 +470,19 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeNotebook?.id,
+    copiedElements.length,
+    copySelectedElements,
+    currentSlideData.elements.length,
     deleteSelectedElements,
     duplicateSelectedElements,
+    handleGroupSelected,
     handleRedo,
+    handleSelectAll,
     handleUndo,
+    handleUngroupSelected,
+    paneRole,
+    pasteCopiedElements,
     presentOpen,
     selectedIds.length,
     settingsOpen,
@@ -258,8 +493,29 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     selectedIds.length === 1
       ? currentSlideData.elements.find((e) => e.id === selectedIds[0]) ?? null
       : null;
+  const hasGroupedSelection = selectedIds.some((id) =>
+    Boolean(currentSlideData.elements.find((e) => e.id === id)?.groupId),
+  );
 
   const nextZ = () => currentSlideData.elements.reduce((m, e) => Math.max(m, e.zIndex), 0) + 1;
+
+  const handleAddTable = () => {
+    const created = createSlideTableElement(3, 3, slideW, slideH, nextZ());
+    applySlideDataChange(
+      { ...currentSlideData, elements: [...currentSlideData.elements, created] },
+      true,
+    );
+    setSelectedIds([created.id]);
+  };
+
+  const handleAddChart = (chartKind: SlideChartKind) => {
+    const created = createSlideChartElement(chartKind, slideW, slideH, nextZ());
+    applySlideDataChange(
+      { ...currentSlideData, elements: [...currentSlideData.elements, created] },
+      true,
+    );
+    setSelectedIds([created.id]);
+  };
 
   const handleAddText = (variant: 'heading' | 'subheading' | 'body' | 'badge') => {
     const base = createSlideTextElement(variant, slideW, slideH, nextZ());
@@ -292,6 +548,64 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     setSelectedIds([created.id]);
   };
 
+  const handleAddGraphic = (presetId: string) => {
+    const preset = CANVA_GRAPHIC_PRESET_MAP.get(presetId);
+    if (!preset) return;
+    const base = createSlideGraphicElement(preset, slideW, slideH, nextZ());
+    const idxOffset = (currentSlideData.elements.length % 4) * 32;
+    const created = {
+      ...base,
+      x: Math.min(slideW - base.width - 24, base.x + idxOffset),
+      y: Math.min(slideH - base.height - 24, base.y + idxOffset),
+    };
+    applySlideDataChange(
+      { ...currentSlideData, elements: [...currentSlideData.elements, created] },
+      true,
+    );
+    setSelectedIds([created.id]);
+  };
+
+  const handleAddCompoundPreset = (presetId: string) => {
+    const preset = CANVA_COMPOUND_PRESET_MAP.get(presetId);
+    if (!preset) return;
+    const created = createCompoundCanvaElements(preset, slideW, slideH, nextZ());
+    applySlideDataChange(
+      { ...currentSlideData, elements: [...currentSlideData.elements, ...created] },
+      true,
+    );
+    setSelectedIds(created.map((el) => el.id));
+  };
+
+  const handleInsertSavedElement = (record: SavedSlideElementRecord) => {
+    const created = instantiateSavedCustomElements(record, slideW, slideH, nextZ());
+    if (created.length === 0) return;
+    applySlideDataChange(
+      { ...currentSlideData, elements: [...currentSlideData.elements, ...created] },
+      true,
+    );
+    setSelectedIds(created.map((el) => el.id));
+  };
+
+  const handleSaveSelectedToLibrary = () => {
+    if (selectedIds.length === 0) return;
+    const selectedSet = new Set(selectedIds);
+    const chosen = currentSlideData.elements.filter((el) => selectedSet.has(el.id));
+    if (chosen.length === 0) return;
+    let derivedName = `Saved Group (${chosen.length})`;
+    if (chosen.length === 1) {
+      const only = chosen[0];
+      if (only.kind === 'graphic') derivedName = only.label || 'Custom Graphic';
+      else if (only.kind === 'text') derivedName = only.text.trim().slice(0, 24) || 'Saved Text';
+      else if (only.kind === 'shape') derivedName = `Saved ${only.shape}`;
+      else if (only.kind === 'chart') derivedName = only.title || 'Saved Chart';
+      else derivedName = `Saved ${only.kind}`;
+    }
+    saveCustomElementPreset(derivedName, chosen);
+    setSavedElementsVersion((v) => v + 1);
+    setElementSavedToast(true);
+    window.setTimeout(() => setElementSavedToast(false), 1500);
+  };
+
   const handleApplyLayout = (layoutId: SlideLayoutId) => {
     const layout = createSlideLayout(layoutId, slideW, slideH);
     applySlideDataChange(
@@ -303,6 +617,44 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
       true,
     );
     setSelectedIds([]);
+  };
+
+  const handleApplyTemplateSlide = async (slideData: SlideData, insertAsNew = false) => {
+    if (insertAsNew) {
+      await addSlidePage(structuredClone(slideData), activeSlide?.id, activeNotebook?.id);
+      setSelectedIds([]);
+      return;
+    }
+    applySlideDataChange(structuredClone(slideData), true);
+    setSelectedIds([]);
+  };
+
+  const handleApplyFullDeckTemplate = async (deck: PresentationTemplateDeck) => {
+    if (!activeSlide || deck.slides.length === 0) return;
+    const firstSlideId = activeSlide.id;
+    applySlideDataChange(deck.slides[0].build(slideW, slideH), true);
+    let afterId = firstSlideId;
+    for (let i = 1; i < deck.slides.length; i += 1) {
+      const created = await addSlidePage(
+        deck.slides[i].build(slideW, slideH),
+        afterId,
+        activeNotebook?.id,
+      );
+      if (created) afterId = created.id;
+    }
+    setActivePageId(firstSlideId);
+    setSelectedIds([]);
+  };
+
+  const handleApplyStylePalette = (palette: PresentationThemePalette, applyAll = false) => {
+    if (!applyAll) {
+      applySlideDataChange(applyThemePaletteToSlideData(currentSlideData, palette), true);
+      return;
+    }
+    for (const p of pages) {
+      if (!p.slideData) continue;
+      saveSlidePageData(p.id, applyThemePaletteToSlideData(p.slideData, palette));
+    }
   };
 
   const handleUploadSlideImages = async (files: File[]) => {
@@ -393,10 +745,10 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     <div
       data-testid="slides-editor-shell"
       style={deskAppearance.style}
-      className={`flex h-full flex-col overflow-hidden text-[var(--navy-900)] ${deskAppearance.className}`}
+      className={`folio-slides-theme flex h-full flex-col overflow-hidden text-[var(--navy-900)] ${deskAppearance.className}`}
     >
       {/* Top Canva-Style Floating Glass Header */}
-      <header className="z-30 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-glass)] px-3 py-2 backdrop-blur-md">
+      <header className="folio-glassy-gradient-bar z-30 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
@@ -436,7 +788,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
           )}
           <span
             data-testid="editor-mode-badge"
-            className="folio-glass-badge hidden items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold sm:inline-flex"
+            className="hidden items-center gap-1 px-1 text-[11px] font-medium text-[var(--navy-600)] sm:inline-flex"
           >
             <Presentation className="h-3 w-3 text-[var(--crimson-500)]" />
             Slides
@@ -526,6 +878,18 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
               <div className="folio-popover absolute right-0 top-full z-40 mt-2 w-48 rounded-2xl p-1.5 text-xs font-semibold">
                 <button
                   type="button"
+                  data-testid="slides-export-pptx"
+                  onClick={() => {
+                    if (!activeNotebook) return;
+                    setExportOpen(false);
+                    void exportSlidesAsPptx(activeNotebook.title, pages);
+                  }}
+                  className="folio-press block w-full rounded-xl px-3 py-2 text-left font-bold text-[var(--crimson-500)] hover:bg-[var(--surface-tint)]"
+                >
+                  PowerPoint (.pptx)
+                </button>
+                <button
+                  type="button"
                   data-testid="slides-export-pdf"
                   onClick={() => void handleExportPdf()}
                   className="folio-press block w-full rounded-xl px-3 py-2 text-left hover:bg-[var(--surface-tint)]"
@@ -591,6 +955,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
       <SlidesPropertyBar
         selectedElement={singleSelected}
         selectedCount={selectedIds.length}
+        hasGroupedSelection={hasGroupedSelection}
         transition={currentSlideData.transition}
         onChangeTransition={(t) =>
           applySlideDataChange({ ...currentSlideData, transition: t }, true)
@@ -648,6 +1013,11 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
           );
         }}
         onDeleteSelected={deleteSelectedElements}
+        onAlignSelected={handleAlignSelected}
+        onGroupSelected={handleGroupSelected}
+        onUngroupSelected={handleUngroupSelected}
+        onSaveSelectedToLibrary={handleSaveSelectedToLibrary}
+        savedFeedback={elementSavedToast}
       />
 
       {/* Main Studio Body */}
@@ -655,6 +1025,8 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
         <SlidesLeftRail
           activeTab={railTab}
           onChangeTab={setRailTab}
+          slideWidth={slideW}
+          slideHeight={slideH}
           drawMode={drawMode}
           drawColor={drawColor}
           drawSize={drawSize}
@@ -665,7 +1037,16 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
             applySlideDataChange({ ...currentSlideData, inkStrokes: [] }, true)
           }
           onApplyLayout={handleApplyLayout}
+          onApplyTemplateSlide={(sd, asNew) => void handleApplyTemplateSlide(sd, asNew)}
+          onApplyFullDeckTemplate={(deck) => void handleApplyFullDeckTemplate(deck)}
+          onApplyStylePalette={handleApplyStylePalette}
           onAddShape={handleAddShape}
+          onAddGraphic={handleAddGraphic}
+          onAddCompoundPreset={handleAddCompoundPreset}
+          onInsertSavedElement={handleInsertSavedElement}
+          savedElementsVersion={savedElementsVersion}
+          onAddTable={handleAddTable}
+          onAddChart={handleAddChart}
           onAddText={handleAddText}
           onTriggerUploadImage={() => uploadImgInputRef.current?.click()}
           onOpenInsertSketch={() => setSketchModalOpen(true)}
@@ -685,9 +1066,25 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
             drawMode={drawMode}
             drawColor={drawColor}
             drawSize={drawSize}
+            canPaste={copiedElements.length > 0}
+            hasGroupedSelection={hasGroupedSelection}
             onSelectIds={setSelectedIds}
             onStartEditText={setEditingTextId}
             onChangeSlideData={applySlideDataChange}
+            onCopySelected={copySelectedElements}
+            onPasteClipboard={pasteCopiedElements}
+            onDuplicateSelected={duplicateSelectedElements}
+            onDeleteSelected={deleteSelectedElements}
+            onExpandFullWidth={handleExpandFullWidth}
+            onSetFullSlide={handleSetFullSlide}
+            onBringForward={handleBringForwardSelected}
+            onSendBackward={handleSendBackwardSelected}
+            onGroupSelected={handleGroupSelected}
+            onUngroupSelected={handleUngroupSelected}
+            onSaveSelectedToLibrary={handleSaveSelectedToLibrary}
+            onToggleLock={handleToggleLockSelected}
+            onAddTextBox={() => handleAddText('body')}
+            onSelectAll={handleSelectAll}
           />
 
           <SlideFilmstrip

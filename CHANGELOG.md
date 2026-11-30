@@ -2,6 +2,56 @@
 
 All notable changes to **Folio Notes / Folio Studio** are documented in this file.
 
+## [2.6.1] - 2026-11-29
+
+### Added
+- **Canva Floating Action Pill & Context Menu Box (`SlideContextMenu.tsx`, `SlideStageCanvas.tsx`, `SlidesEditor.tsx`):**
+  - Left-clicking any element on a slide displays a counter-scaled Canva floating action pill (`Duplicate`, `Save to My Elements`, `Delete`, and `•••` More menu).
+  - Clicking `•••` or right-clicking an element/slide opens the Canva context menu (`Copy Ctrl+C`, `Paste Ctrl+V`, `Duplicate Ctrl+D`, `Delete`, `Expand to full width`, `Set as full slide`, `Bring forward`, `Send backward`, `Group/Ungroup`, `Save to My Elements`, `Lock/Unlock`), plus `Ctrl+C` / `Ctrl+V` / `Ctrl+A` element shortcuts.
+- **Lasso Image & Textbox Selection (`geometry.ts`, `PageCanvas.tsx`):**
+  - Both the Lasso tool and right-click quick Lasso now capture encircled, overlapped, or interior-lassoed **images** (`getImagesInLasso`) and **textboxes** (`getTextboxesInLasso`) alongside strokes inside unified selection.
+- **Resizable Outward `SlidesLeftRail` Drawer (`SlidesLeftRail.tsx`):**
+  - Added a `col-resize` outward drag handle along the right edge of the `Design` / `Elements` drawer (`240px–620px`, persisted in `localStorage`, double-click or `Home` to reset) paired with responsive auto-fill element & template grids.
+
+### Fixed & Polished
+- **Empty Slide Textbox Auto-Removal (`SlidesEditor.tsx`):** Automatically removes blank/whitespace-only slide textboxes cleanly when text editing finishes.
+- **Focused Split-Screen `Ctrl+Z` / `Ctrl+Y` (`StudioSplitShell.tsx`, `NotebookEditor.tsx`, `SlidesEditor.tsx`, `NotesEditor.tsx`):** Strictly scopes undo/redo shortcuts to whichever split pane currently holds focus.
+- **High-Resolution Infinite Whiteboard Image Fidelity (`imageImport.ts`, `imageRenderer.ts`, `PageCanvas.tsx`):** Preserves imported images up to `6144px` with high-quality smoothing and DPR-aware canvas backing.
+- **Slides Studio Light-Green Glass Theme & Clean Header Chrome (`src/index.css`, `TopHeaderBar.tsx`, `SlideFilmstrip.tsx`, `SlidesEditor.tsx`):** Removed the redundant mode badge pill in Drawing/Whiteboard mode and styled Slides Mode with a clean white canvas, subtle light-green frosted header/rail/filmstrip glass, and cohesive soft spring-green sidebar & CTA buttons.
+
+## [2.6.0] - 2026-11-29
+
+### Added
+- **Canva-Crafted Editorial, Gradient & Scrapbook Elements Overhaul (`canvaElementsCatalog.ts`, `SlideElementNode.tsx`):**
+  - Studied Canva's top presentation aesthetics (warm alabaster/kraft/obsidian palettes, 45–60% negative space, monoline strokes, offset duotone fills, radial aurora gradients, and tactile paper cutouts) to expand the catalog to **132 vector presets** + **20 editable compound Canva blocks**.
+  - Added **Editorial & Line Art (18)** (4-point sparkles, Swiss asterisk, hairline inset frames, botanical sprigs, continuous line art, brutalist hard-shadow boxes, subtle blueprint grid), **Aurora & Gradients (14)** (scoped `<defs>` radial/linear gradients in `GraphicElementSvg` & SVG export), **Scrapbook & Doodles (16)** (masking tape strips, torn kraft paper, ripped notebook scraps, taped polaroids, vintage tickets, hand-drawn loop arrows & circle highlights), plus 12 monoline UI icons & Bento frames.
+  - Added `letterSpacing` (em) and `uppercase` typography controls on `SlideTextElement` (`types/notes.ts`, `SlideElementNode.tsx`, `slideExport.ts`).
+- **24 Full Multi-Slide Presentation Templates (`presentationTemplates.ts`, `SlideMiniPreview.tsx`, `SlidesLeftRail.tsx`, `SlidesEditor.tsx`):**
+  - Replaced plain layout lists in the `Design` rail tab with **24 original 7-slide presentation decks (168 individually editable slides)** ordered by popularity across Minimalist Beige Editorial, Modern Startup Pitch, Aesthetic Pastel Study, Dark Silicon Keynote, Scrapbook Paper Zine, Organic Sage & Terracotta, Aurora Glass Modern, Oxblood Luxury, Bold Swiss Brutalist, Forest Portfolio, Data Analytics, Academic Lecture, Retro Y2K, Product Launch, Marketing, Monochrome, Wellness, Proposal, Classroom, History, Developer Talk, Sprint Workshop, and Literature Analysis.
+  - Added live scaled `<SlideMiniPreview>` thumbnails, template keyword search + category filters, **Apply All 7 Slides** or single-slide apply/`+ Insert New`, and **1-Click Styles** (`applyThemePaletteToSlideData`) to restyle existing slides while preserving all user content.
+
+## [2.5.0] - 2026-11-29
+
+### Added
+- **Canva Elements Studio (`canvaElementsCatalog.ts`, `SlidesLeftRail.tsx`, `SlideElementNode.tsx`):**
+  - Expanded the Slides Elements rail into a searchable Canva-style catalog with **72 crisp, live-recolorable vector graphics** across 6 categories (**Lines & Arrows**, **Geometric Shapes**, **Organic Blobs & Accents**, **Icons & Symbols**, **Badges & Stickers**, **Frames & Mockups**) plus **12 multi-element editable Canva templates** (Sticky Note, KPI Stat Card, Numbered Step Pill, Pro Tip Callout, Highlight Pill Tag, VS Comparison, 5-Star Rating, Progress Bar 75%, Feature Card, Checklist Card, Timeline Milestone, Quote Spotlight).
+  - Added instant search filtering and category chips (`All`, `Saved & ★`, `Stickers`, `Lines`, `Shapes`, `Blobs`, `Icons`, `Badges`, `Frames`, `Charts`).
+  - Added Fill, Stroke, Accent color pickers, Stroke Width, and Shadow controls in `SlidesPropertyBar`, plus SVG rendering in PDF/PNG exports (`slideExport.ts`) and OpenXML `.pptx` export (`pptxExport.ts`).
+- **Favorites (`★`), Recently Used & "My Saved Elements" (`savedSlideElements.ts`, `SlidesPropertyBar.tsx`, `SlidesEditor.tsx`):**
+  - Star/Pin any Canva element or sticker into **Favorites (`★`)**, track the last 12 inserted elements automatically in **Recently Used**, and save customized elements or multi-selected groups directly from the slide via the **Save** button into **My Saved Elements** (`localStorage`) for 1-click reuse across decks.
+
+## [2.4.0] - 2026-11-29
+
+### Added
+- **Native PowerPoint `.pptx` Export (`pptxExport.ts`):**
+  - Export any Slides Deck offline as a standards-compliant OpenXML `.pptx` presentation with editable textboxes, preset shapes, native `<a:tbl>` tables, chart data tables, embedded PNG/JPEG images, background colors, and Speaker Notes (`notesSlides`).
+- **Interactive Tables & Data Charts (`SlideElementNode.tsx`, `SlidesLeftRail.tsx`, `SlidesPropertyBar.tsx`, `slideExport.ts`):**
+  - Added 1-click **3×3 Table** (`+ Row`, `+ Col`, `Header Row` toggle, inline cell editing) and **Bar / Line / Pie Charts** (chart type switcher, title editor, `+ Point` creator) in the Slides Elements rail, plus vector rendering in PDF and PNG ZIP exports and full-text search indexing.
+- **Multi-Select Grouping & Smart Alignment (`slideAlignment.ts`, `SlideStageCanvas.tsx`, `SlidesPropertyBar.tsx`):**
+  - Added **Group** (`Ctrl+G`) / **Ungroup** (`Ctrl+Shift+G`), group-aware drag/selection, and canvas/bounds **Align Left / Center / Right / Top / Middle / Bottom** plus **Distribute Horizontal / Vertical** for 3+ elements.
+- **Step-by-Step Entrance Animations & Presenter Console HUD (`SlidePresentMode.tsx`):**
+  - Assign per-element entrance animations (`None`, `Fade In`, `Slide Up`, `Pop In`) revealed step-by-step on click/Spacebar before advancing slides, and toggle **Presenter View (`P`)** displaying live elapsed timer, animation step progress, **Next Slide Preview**, and scrollable **Speaker Notes**.
+
 ## [2.3.0] - 2026-11-29
 
 ### Added

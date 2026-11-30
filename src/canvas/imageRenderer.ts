@@ -126,6 +126,8 @@ export function drawCommittedImage(
   const sh = Math.max(1, crop.height * natH);
 
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.globalAlpha = Math.max(0.05, Math.min(1, imgData.opacity ?? 1));
   drawRoundedRectPath(
     ctx,

@@ -103,7 +103,15 @@ export const StudioSplitShell: React.FC = () => {
         data-testid={`studio-split-pane-${pane.side}`}
         data-focused={pane.isFocused ? 'true' : 'false'}
         data-notebook-id={pane.notebook.id}
-        onPointerDownCapture={() => {
+        onPointerDownCapture={(e) => {
+          const activeEl = document.activeElement;
+          if (
+            activeEl instanceof HTMLElement &&
+            activeEl !== document.body &&
+            !e.currentTarget.contains(activeEl)
+          ) {
+            activeEl.blur();
+          }
           if (useAppStore.getState().activePaneSide !== pane.side) {
             focusSplitPane(pane.side);
           }

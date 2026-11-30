@@ -13,7 +13,9 @@ import {
   computeBoundsFromPoints,
   doesEraserHitStroke,
   doesStrokeIntersectRect,
+  getImagesInLasso,
   getStrokesInLasso,
+  getTextboxesInLasso,
   hitTestStroke,
   sampleShapePoints,
   scaleStroke,
@@ -105,6 +107,7 @@ const HOLD_SNAP_DELAY_MS = 480;
 const HOLD_MOVE_TOLERANCE = 5.5;
 const LIVE_HANDWRITING_PAUSE_MS = 900;
 const MAX_BACKING_DIMENSION = 4096;
+const MAX_WHITEBOARD_BACKING_DIMENSION = 6144;
 
 const PageCanvasInner: React.FC<PageCanvasProps> = ({
   page,
@@ -167,9 +170,10 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   const selectTextbox = useAppStore((s) => s.selectTextbox);
   const setActiveTool = useAppStore((s) => s.setActiveTool);
   const addPageImages = useAppStore((s) => s.addPageImages);
+  const uiScale = useAppStore((s) => s.uiScale);
 
   const [dpr, setDpr] = useState<number>(() =>
-    typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1,
+    typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 1,
   );
   const [snapToast, setSnapToast] = useState<string | null>(null);
   const [liveErasedIds, setLiveErasedIds] = useState<string[]>([]);
@@ -210,10 +214,19 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   }, []);
 
   useEffect(() => {
-    const updateDpr = () => setDpr(Math.min(window.devicePixelRatio || 1, 2));
+    const updateDpr = () => setDpr(Math.min(window.devicePixelRatio || 1, 3));
+    updateDpr();
     window.addEventListener('resize', updateDpr);
-    return () => window.removeEventListener('resize', updateDpr);
-  }, []);
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+        : null;
+    mql?.addEventListener?.('change', updateDpr);
+    return () => {
+      window.removeEventListener('resize', updateDpr);
+      mql?.removeEventListener?.('change', updateDpr);
+    };
+  }, [uiScale, dpr]);
 
   const isWhiteboard = Boolean(whiteboardCamera);
   const cameraRef = useRef<WhiteboardCamera | null>(whiteboardCamera);
@@ -369,8 +382,8 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     if (!isWhiteboard) return dpr;
     return Math.min(
       dpr,
-      MAX_BACKING_DIMENSION / wbWidth,
-      MAX_BACKING_DIMENSION / wbHeight,
+      MAX_WHITEBOARD_BACKING_DIMENSION / wbWidth,
+      MAX_WHITEBOARD_BACKING_DIMENSION / wbHeight,
     );
   }, [dpr, isWhiteboard, wbWidth, wbHeight]);
 
@@ -1910,11 +1923,21 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
             st.pages.find((p) => p.id === page.id) ??
             st.splitPane?.pages.find((p) => p.id === page.id) ??
             page;
-          const selectedIds = getStrokesInLasso(polygon, freshPage.strokes);
-          if (selectedIds.length > 0) {
+          const selectedStrokeIds = getStrokesInLasso(polygon, freshPage.strokes);
+          const selectedImageIds = getImagesInLasso(polygon, freshPage.images ?? []);
+          const selectedTextboxIds = getTextboxesInLasso(polygon, freshPage.textboxes ?? []);
+          if (
+            selectedStrokeIds.length > 0 ||
+            selectedImageIds.length > 0 ||
+            selectedTextboxIds.length > 0
+          ) {
             setUnifiedSelection(
               page.id,
-              { strokeIds: selectedIds, textboxIds: [], imageIds: [] },
+              {
+                strokeIds: selectedStrokeIds,
+                textboxIds: selectedTextboxIds,
+                imageIds: selectedImageIds,
+              },
               { expandGroups: true },
             );
           } else {
@@ -2636,11 +2659,21 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       const polygon = lassoPointsRef.current;
       lassoPointsRef.current = [];
       if (polygon.length >= 3) {
-        const selectedIds = getStrokesInLasso(polygon, page.strokes);
-        if (selectedIds.length > 0) {
+        const selectedStrokeIds = getStrokesInLasso(polygon, page.strokes);
+        const selectedImageIds = getImagesInLasso(polygon, page.images ?? []);
+        const selectedTextboxIds = getTextboxesInLasso(polygon, page.textboxes ?? []);
+        if (
+          selectedStrokeIds.length > 0 ||
+          selectedImageIds.length > 0 ||
+          selectedTextboxIds.length > 0
+        ) {
           setUnifiedSelection(
             page.id,
-            { strokeIds: selectedIds, textboxIds: [], imageIds: [] },
+            {
+              strokeIds: selectedStrokeIds,
+              textboxIds: selectedTextboxIds,
+              imageIds: selectedImageIds,
+            },
             { expandGroups: true },
           );
         } else {

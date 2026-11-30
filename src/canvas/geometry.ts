@@ -1,5 +1,14 @@
-import type { BoundingBox, ShapeGeometry, Stroke, StrokePoint } from '../types/notes';
+import type {
+  BoundingBox,
+  PageImage,
+  ShapeGeometry,
+  Stroke,
+  StrokePoint,
+  Textbox,
+} from '../types/notes';
 import { createId } from '../utils/id';
+import { getImageBounds } from './imageRenderer';
+import { measureTextboxLayout } from './textLayout';
 
 export function distance(x1: number, y1: number, x2: number, y2: number): number {
   return Math.hypot(x2 - x1, y2 - y1);
@@ -342,6 +351,90 @@ export function getStrokesInLasso(
   }
 
   return selectedIds;
+}
+
+function getPolygonBounds(polygon: ReadonlyArray<{ x: number; y: number }>): BoundingBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of polygon) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function isRectCapturedByLasso(
+  polygon: ReadonlyArray<{ x: number; y: number }>,
+  polyBounds: BoundingBox,
+  rect: BoundingBox,
+): boolean {
+  if (!boundsOverlap(polyBounds, rect)) return false;
+
+  const w = Math.max(1, rect.maxX - rect.minX);
+  const h = Math.max(1, rect.maxY - rect.minY);
+  const cx = rect.minX + w / 2;
+  const cy = rect.minY + h / 2;
+  if (isPointInPolygon(cx, cy, polygon)) return true;
+
+  // Check 3x3 sample grid inside rectangle
+  let insideSamples = 0;
+  for (const fx of [0.2, 0.5, 0.8]) {
+    for (const fy of [0.2, 0.5, 0.8]) {
+      if (isPointInPolygon(rect.minX + w * fx, rect.minY + h * fy, polygon)) {
+        insideSamples++;
+        if (insideSamples >= 2) return true;
+      }
+    }
+  }
+
+  // Also allow grabbing a large image/textbox if user draws a lasso inside its bounds
+  let polyPointsInsideRect = 0;
+  for (const pt of polygon) {
+    if (pt.x >= rect.minX && pt.x <= rect.maxX && pt.y >= rect.minY && pt.y <= rect.maxY) {
+      polyPointsInsideRect++;
+    }
+  }
+  return polygon.length > 0 && polyPointsInsideRect / polygon.length >= 0.25;
+}
+
+/**
+ * Returns IDs of all images captured by the lasso polygon.
+ */
+export function getImagesInLasso(
+  polygon: ReadonlyArray<{ x: number; y: number }>,
+  images: PageImage[],
+): string[] {
+  if (polygon.length < 3 || images.length === 0) return [];
+  const polyBounds = getPolygonBounds(polygon);
+  return images
+    .filter((img) => isRectCapturedByLasso(polygon, polyBounds, getImageBounds(img)))
+    .map((img) => img.id);
+}
+
+/**
+ * Returns IDs of all textboxes captured by the lasso polygon.
+ */
+export function getTextboxesInLasso(
+  polygon: ReadonlyArray<{ x: number; y: number }>,
+  textboxes: Textbox[],
+): string[] {
+  if (polygon.length < 3 || textboxes.length === 0) return [];
+  const polyBounds = getPolygonBounds(polygon);
+  return textboxes
+    .filter((tb) => {
+      const layout = measureTextboxLayout(tb);
+      return isRectCapturedByLasso(polygon, polyBounds, {
+        minX: tb.x,
+        minY: tb.y,
+        maxX: tb.x + layout.width,
+        maxY: tb.y + layout.height,
+      });
+    })
+    .map((tb) => tb.id);
 }
 
 export function getCombinedBounds(strokes: Stroke[]): BoundingBox | null {

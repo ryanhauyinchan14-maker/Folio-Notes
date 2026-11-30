@@ -204,10 +204,8 @@ describe('Milestone 1: 3-Mode Workspace Organization & Drawing Board Guardrails'
       root.render(<NotebookEditor />);
     });
 
-    // Mode badge reads "Drawing Board" and BottomDocks omits "Text" button
-    expect(container.querySelector('[data-testid="editor-mode-badge"]')?.textContent).toBe(
-      'Drawing Board',
-    );
+    // Mode badge is omitted from TopHeaderBar and BottomDocks omits "Text" button
+    expect(container.querySelector('[data-testid="editor-mode-badge"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Text"]')).toBeNull();
 
     // Pressing 't' or random alphabet keys does NOT switch to text or spawn textboxes

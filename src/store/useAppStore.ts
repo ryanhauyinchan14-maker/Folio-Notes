@@ -2337,7 +2337,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           width: Math.max(12, Math.round(el.width * sx)),
           height: Math.max(6, Math.round(el.height * sy)),
         };
-        if (baseScaled.kind === 'text') {
+        if (baseScaled.kind === 'text' || baseScaled.kind === 'table') {
           return {
             ...baseScaled,
             fontSize: Math.max(10, Math.round(baseScaled.fontSize * fontScale)),

@@ -34,7 +34,7 @@ export const SlideFilmstrip: React.FC<SlideFilmstripProps> = ({
   return (
     <div
       data-testid="slides-filmstrip"
-      className="z-20 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-glass)] backdrop-blur-md"
+      className="folio-slides-filmstrip z-20 shrink-0 border-t border-[var(--border-subtle)]"
     >
       {speakerNotesOpen && (
         <div className="border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/90 px-4 py-2">
@@ -106,12 +106,12 @@ export const SlideFilmstrip: React.FC<SlideFilmstripProps> = ({
                       </div>
                     ))}
                   </div>
-                  <span className="folio-glass-badge absolute bottom-1 left-1 rounded px-1 text-[9px] font-bold tabular-nums">
-                    {idx + 1}
-                  </span>
                 </button>
 
-                <div className="mt-1 flex items-center justify-center gap-0.5 opacity-80 group-hover:opacity-100">
+                <div className="mt-1 flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                  <span className="mr-auto pl-1 text-[10px] font-semibold tabular-nums text-[var(--navy-600)]">
+                    {idx + 1}
+                  </span>
                   <button
                     type="button"
                     aria-label={`Move slide ${idx + 1} left`}

@@ -200,13 +200,6 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           </button>
         )}
 
-        <span
-          data-testid="editor-mode-badge"
-          className="folio-glass-badge hidden shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold tracking-tight md:inline-flex"
-        >
-          {isWhiteboard ? 'Infinite Board' : 'Drawing Board'}
-        </span>
-
         {/* Single Page / Board Dropdown */}
         <div ref={pageMenuRef} className="relative shrink-0">
           <button

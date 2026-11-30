@@ -368,6 +368,103 @@ kbd {
   -webkit-backdrop-filter: blur(20px) saturate(170%);
 }
 
+/* Slides Mode Clean White & Whisper Light-Green Frosted Studio Theme */
+.folio-slides-theme {
+  --surface-canvas: #f7f8f7;
+  --surface-elevated: #ffffff;
+  --surface-glass: rgba(255, 255, 255, 0.90);
+  --surface-tint: rgba(143, 238, 144, 0.14);
+  --surface-seal: rgba(143, 238, 144, 0.20);
+  --surface-seal-muted: rgba(143, 238, 144, 0.14);
+
+  --navy-950: #0a0d0a;
+  --navy-900: #141814;
+  --navy-800: #222922;
+  --navy-600: #5a695b;
+  --navy-muted: rgba(20, 24, 20, 0.62);
+  --border-subtle: rgba(20, 24, 20, 0.09);
+  --border-strong: rgba(20, 24, 20, 0.16);
+
+  --crimson-500: #2f9b38;
+  --crimson-600: #247d2b;
+  --crimson-soft: rgba(143, 238, 144, 0.16);
+  --crimson-border: rgba(47, 155, 56, 0.34);
+  --crimson-glow: rgba(143, 238, 144, 0.32);
+
+  --state-success: #2f9b38;
+  --state-success-bg: rgba(143, 238, 144, 0.14);
+  --state-success-border: rgba(47, 155, 56, 0.28);
+  --state-success-text: #277f2e;
+
+  --glass-accent-bg:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.14) 52%, rgba(47, 155, 56, 0.06) 100%),
+    linear-gradient(132deg, #e2fde2 0%, #b9f6ba 56%, #8fee90 100%);
+  --glass-accent-bg-hover:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.18) 52%, rgba(47, 155, 56, 0.08) 100%),
+    linear-gradient(132deg, #d7fcd7 0%, #aaf3ab 56%, #7fe681 100%);
+  --glass-accent-shadow:
+    inset 0 0 0 1px rgba(47, 155, 56, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    0 2px 8px -2px rgba(47, 155, 56, 0.18);
+  --glass-accent-shadow-hover:
+    inset 0 0 0 1px rgba(47, 155, 56, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 4px 12px -2px rgba(47, 155, 56, 0.24);
+}
+
+.folio-glassy-gradient-bar {
+  background-color: rgba(255, 255, 255, 0.96);
+  background-image:
+    radial-gradient(48% 220% at 80% 100%, rgba(171, 255, 167, 0.24) 0%, rgba(209, 255, 208, 0.10) 52%, rgba(255, 255, 255, 0) 82%),
+    linear-gradient(104deg, rgba(255, 255, 255, 0.99) 0%, rgba(253, 255, 253, 0.98) 58%, rgba(242, 254, 242, 0.95) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1px 0 rgba(20, 24, 20, 0.08);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.folio-glassy-gradient-ribbon {
+  background-color: rgba(255, 255, 255, 0.96);
+  background-image:
+    radial-gradient(46% 200% at 76% 90%, rgba(171, 255, 167, 0.18) 0%, rgba(209, 255, 208, 0.08) 52%, rgba(255, 255, 255, 0) 80%),
+    linear-gradient(104deg, rgba(255, 255, 255, 0.99) 0%, rgba(253, 255, 253, 0.98) 60%, rgba(244, 254, 244, 0.95) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(20, 24, 20, 0.07);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.folio-glassy-gradient-rail {
+  background-color: rgba(255, 255, 255, 0.96);
+  background-image:
+    radial-gradient(135% 58% at 50% 100%, rgba(171, 255, 167, 0.16) 0%, rgba(209, 255, 208, 0.07) 54%, rgba(255, 255, 255, 0) 82%),
+    linear-gradient(168deg, rgba(255, 255, 255, 0.99) 0%, rgba(252, 255, 252, 0.98) 56%, rgba(242, 254, 242, 0.95) 100%);
+  box-shadow: inset -1px 0 0 rgba(47, 155, 56, 0.12);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.folio-slides-nav-strip {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(247, 254, 247, 0.78) 100%);
+}
+
+.folio-slides-filmstrip {
+  background-color: rgba(255, 255, 255, 0.96);
+  background-image:
+    radial-gradient(48% 220% at 82% 85%, rgba(171, 255, 167, 0.22) 0%, rgba(209, 255, 208, 0.09) 52%, rgba(255, 255, 255, 0) 82%),
+    linear-gradient(96deg, rgba(255, 255, 255, 0.99) 0%, rgba(253, 255, 253, 0.98) 58%, rgba(242, 254, 242, 0.95) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.folio-slides-stage {
+  background-color: #f7f8f7;
+  background-image: none;
+}
+
 .folio-update-toast-scrim {
   background: linear-gradient(
     112deg,
@@ -537,6 +634,105 @@ kbd {
 .folio-glass-active:hover:not(:disabled) {
   background: var(--glass-accent-bg-hover);
   box-shadow: var(--glass-accent-shadow-hover);
+}
+
+.folio-slides-theme .folio-glass-active,
+.folio-slides-theme .folio-btn-navy,
+.folio-slides-theme .folio-glass-badge {
+  background: var(--glass-accent-bg);
+  color: #112612;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+  box-shadow: var(--glass-accent-shadow);
+  border-color: rgba(47, 155, 56, 0.24);
+}
+
+.folio-slides-theme .folio-glass-active:hover:not(:disabled),
+.folio-slides-theme .folio-btn-navy:hover:not(:disabled) {
+  background: var(--glass-accent-bg-hover);
+  box-shadow: var(--glass-accent-shadow-hover);
+}
+
+.folio-slides-theme .folio-btn-crimson {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.06) 52%, rgba(47, 155, 56, 0.10) 100%),
+    linear-gradient(132deg, #bdf6be 0%, #89ec8a 56%, #62d164 100%);
+  color: #0e210f;
+  font-weight: 800;
+  border: 1px solid rgba(47, 155, 56, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.68),
+    0 3px 10px -2px rgba(47, 155, 56, 0.26);
+}
+
+.folio-slides-theme .folio-btn-crimson:hover:not(:disabled) {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0.08) 52%, rgba(47, 155, 56, 0.10) 100%),
+    linear-gradient(132deg, #ccf9cd 0%, #98f199 56%, #71dc73 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.74),
+    0 4px 12px -2px rgba(47, 155, 56, 0.30);
+}
+
+.folio-slides-theme .folio-btn-secondary {
+  border-color: rgba(20, 24, 20, 0.13);
+  background: rgba(255, 255, 255, 0.92);
+  color: #141814;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 1px 2px rgba(20, 24, 20, 0.05);
+}
+
+.folio-slides-theme .folio-btn-secondary:hover:not(:disabled) {
+  border-color: rgba(47, 155, 56, 0.30);
+  background: rgba(235, 254, 235, 0.92);
+}
+
+.folio-slides-theme .folio-input {
+  border-color: rgba(20, 24, 20, 0.15);
+  background-color: #ffffff;
+  color: #141814;
+}
+
+.folio-slides-theme .folio-input::placeholder {
+  color: rgba(20, 24, 20, 0.45);
+}
+
+.folio-slides-theme select.folio-input option {
+  background-color: #ffffff;
+  color: #141814;
+}
+
+.folio-slides-theme .folio-popover,
+.folio-slides-theme .folio-glass-island,
+.folio-slides-theme .folio-modal-card {
+  background-color: rgba(255, 255, 255, 0.96);
+  border-color: rgba(20, 24, 20, 0.12);
+  color: #141814;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 16px 38px -10px rgba(20, 24, 20, 0.18);
+}
+
+.folio-slides-theme .folio-modal-header {
+  border-bottom-color: rgba(20, 24, 20, 0.09);
+  background: linear-gradient(96deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 254, 242, 0.92) 100%);
+}
+
+.folio-slides-theme .folio-modal-footer {
+  border-top-color: rgba(20, 24, 20, 0.09);
+  background-color: #f7f8f7;
+}
+
+.folio-slides-theme .folio-section-label {
+  color: #5a695b;
+}
+
+.folio-slides-theme .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(20, 24, 20, 0.18);
+}
+
+.folio-slides-theme .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 24, 20, 0.32);
 }
 
 .folio-glass-badge {

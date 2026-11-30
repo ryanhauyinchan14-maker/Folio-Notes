@@ -810,8 +810,11 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
       settingsOpen ||
       shortcutsOpen;
 
+    const isEmbeddedPaneUnfocused = (): boolean =>
+      Boolean(embeddedSplitSide && useAppStore.getState().activePaneSide !== embeddedSplitSide);
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || isEmbeddedPaneUnfocused()) return;
 
       if (anyModalOpen) {
         if (e.key === 'Escape' && shortcutsOpen) {
@@ -1259,6 +1262,7 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
     };
 
     const onNativeCopy = () => {
+      if (isEmbeddedPaneUnfocused()) return;
       const domSelected = window.getSelection()?.toString() ?? '';
       if (domSelected) {
         internalClipboardFreshRef.current = false;
@@ -1266,7 +1270,7 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (anyModalOpen || isEditableElement(e.target) || !activePage) return;
+      if (isEmbeddedPaneUnfocused() || anyModalOpen || isEditableElement(e.target) || !activePage) return;
 
       const items = Array.from(e.clipboardData?.items ?? []);
       const imageBlobs: Blob[] = [];
@@ -1343,6 +1347,7 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
     cycleTextboxSelection,
     deleteActiveSelection,
     duplicateSelection,
+    embeddedSplitSide,
     exportOpen,
     groupSelection,
     handleFitWidth,
@@ -1733,7 +1738,15 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
         data-testid={`split-pane-${pane.side}`}
         data-focused={pane.isFocused ? 'true' : 'false'}
         data-notebook-id={pane.notebook.id}
-        onPointerDownCapture={() => {
+        onPointerDownCapture={(e) => {
+          const activeEl = document.activeElement;
+          if (
+            activeEl instanceof HTMLElement &&
+            activeEl !== document.body &&
+            !e.currentTarget.contains(activeEl)
+          ) {
+            activeEl.blur();
+          }
           if (useAppStore.getState().activePaneSide !== pane.side) {
             focusSplitPane(pane.side);
           }
