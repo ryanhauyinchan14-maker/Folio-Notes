@@ -341,7 +341,10 @@ export function eraseStrokePrecision(
       shape: undefined,
       bounds: computeBoundsFromPoints(finalPoints, stroke.size * 0.6),
       isTidied: stroke.isTidied,
+      layerId: stroke.layerId,
+      brushId: stroke.brushId,
       groupId: stroke.groupId,
+      fillGroupId: stroke.fillGroupId,
       locked: stroke.locked,
       createdAt: stroke.createdAt,
     });

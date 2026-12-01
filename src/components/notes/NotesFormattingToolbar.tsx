@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlignCenter,
   AlignJustify,
@@ -18,6 +18,7 @@ import {
   Minus,
   Palette,
   Redo2,
+  Search,
   Sigma,
   Strikethrough,
   Table as TableIcon,
@@ -27,7 +28,12 @@ import {
 } from 'lucide-react';
 import type { Editor } from '@tiptap/react';
 import type { NotePageMargins, NotePageStyle } from '../../types/notes';
-import { INTERFACE_FONT_PRESETS } from '../../utils/uiFonts';
+import {
+  COMMON_SYSTEM_FONT_NAMES,
+  ensureCuratedPreviewFontsLoaded,
+  INTERFACE_FONT_PRESETS,
+} from '../../utils/uiFonts';
+import { FontSelectDropdown, type FontSelectOption } from '../common/FontSelectDropdown';
 
 interface NotesFormattingToolbarProps {
   editor: Editor | null;
@@ -39,11 +45,23 @@ interface NotesFormattingToolbarProps {
   onChangeDefaultFont: (nextFontStack: string) => void;
   onTriggerImageUpload: () => void;
   onOpenInsertSketch?: () => void;
+  onOpenFind?: () => void;
+  findOpen?: boolean;
 }
 
 const TEXT_COLORS = ['#072D59', '#0F172A', '#FD6E88', '#DC2626', '#2563EB', '#059669', '#D97706', '#7C3AED'];
 const HIGHLIGHT_COLORS = ['', '#FEF08A', '#FBCFE8', '#BFDBFE', '#BBF7D0', '#FDE68A'];
 const FONT_SIZES = ['12px', '14px', '15px', '16px', '18px', '20px', '24px', '30px', '36px'];
+const CLASSIC_DOC_SYSTEM_FONTS = [
+  'Arial',
+  'Georgia',
+  'Times New Roman',
+  'Verdana',
+  'Trebuchet MS',
+  'Calibri',
+  'Consolas',
+  'Courier New',
+].filter((n) => COMMON_SYSTEM_FONT_NAMES.includes(n));
 
 export const NotesFormattingToolbar: React.FC<NotesFormattingToolbarProps> = ({
   editor,
@@ -55,9 +73,47 @@ export const NotesFormattingToolbar: React.FC<NotesFormattingToolbarProps> = ({
   onChangeDefaultFont,
   onTriggerImageUpload,
   onOpenInsertSketch,
+  onOpenFind,
+  findOpen = false,
 }) => {
   const [textColorOpen, setTextColorOpen] = useState(false);
   const [highlightOpen, setHighlightOpen] = useState(false);
+
+  const activeDocFontValue = String(editor?.getAttributes('textStyle').fontFamily || fontStack);
+  const notesFontOptions = useMemo<FontSelectOption[]>(() => {
+    const opts: FontSelectOption[] = [
+      ...INTERFACE_FONT_PRESETS.slice(0, 12).map((f) => ({
+        value: f.sansStack,
+        label: f.name,
+        fontFamily: f.previewStack,
+        group: 'Curated Fonts',
+      })),
+      ...CLASSIC_DOC_SYSTEM_FONTS.map((sysName) => {
+        const stack = `"${sysName}", ${
+          sysName === 'Georgia' || sysName === 'Times New Roman'
+            ? 'serif'
+            : sysName === 'Consolas' || sysName === 'Courier New'
+              ? 'monospace'
+              : 'sans-serif'
+        }`;
+        return {
+          value: stack,
+          label: sysName,
+          fontFamily: stack,
+          group: 'System Fonts',
+        };
+      }),
+    ];
+    if (activeDocFontValue && !opts.some((o) => o.value === activeDocFontValue)) {
+      const label = activeDocFontValue.split(',')[0].replace(/["']/g, '').trim() || 'Custom Font';
+      opts.unshift({
+        value: activeDocFontValue,
+        label,
+        fontFamily: activeDocFontValue,
+      });
+    }
+    return opts;
+  }, [activeDocFontValue]);
 
   if (!editor) return null;
 
@@ -155,25 +211,20 @@ export const NotesFormattingToolbar: React.FC<NotesFormattingToolbarProps> = ({
         </div>
 
         {/* Font Family */}
-        <div className="relative hidden shrink-0 items-center sm:inline-flex">
-          <select
-            aria-label="Document font family"
-            data-testid="notes-font-select"
-            value={String(editor.getAttributes('textStyle').fontFamily || fontStack)}
-            onChange={(e) => {
-              const val = e.target.value;
+        <div className="hidden shrink-0 items-center sm:inline-flex">
+          <FontSelectDropdown
+            testId="notes-font-select"
+            ariaLabel="Document font family"
+            value={activeDocFontValue}
+            options={notesFontOptions}
+            searchable
+            onOpen={ensureCuratedPreviewFontsLoaded}
+            onChange={(val) => {
               editor.chain().focus().setFontFamily(val).run();
               onChangeDefaultFont(val);
             }}
-            className="folio-input h-6.5 max-w-[116px] shrink-0 cursor-pointer appearance-none truncate whitespace-nowrap rounded-lg pl-2 pr-5 text-[11px] font-semibold"
-          >
-            {INTERFACE_FONT_PRESETS.slice(0, 12).map((f) => (
-              <option key={f.id} value={f.sansStack}>
-                {f.name}
-              </option>
-            ))}
-          </select>
-          <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-[var(--navy-600)]" />
+            triggerClassName="folio-input h-6.5 max-w-[132px] shrink-0 cursor-pointer rounded-lg px-2 text-[11px] font-semibold"
+          />
         </div>
 
         {/* Font Size */}
@@ -466,6 +517,19 @@ export const NotesFormattingToolbar: React.FC<NotesFormattingToolbarProps> = ({
         </button>
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {onOpenFind && (
+            <button
+              type="button"
+              data-testid="notes-toolbar-find-btn"
+              title="Find in Document (Ctrl+F)"
+              aria-label="Find in Document"
+              aria-pressed={findOpen}
+              onClick={onOpenFind}
+              className={toggleBtnClass(findOpen)}
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             data-testid="notes-page-style-toggle"

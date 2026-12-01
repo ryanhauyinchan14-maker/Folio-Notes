@@ -189,7 +189,7 @@ export function getFreehandStrokePath(
   return buildPath2DFromOutline(outline);
 }
 
-function getCachedStrokePath(stroke: Stroke): Path2D {
+export function getCachedStrokePath(stroke: Stroke): Path2D {
   const isTidied = Boolean(stroke.isTidied);
   const brushId = stroke.brushId;
   const cached = strokePathCache.get(stroke.points);
@@ -289,7 +289,18 @@ export function drawCommittedStroke(
   stroke: Stroke,
   applyMultiply = true,
   darkPaperActive = false,
+  renderZoom = 1,
 ): void {
+  const safeRenderZoom = Number.isFinite(renderZoom) && renderZoom > 0 ? renderZoom : 1;
+  const useLod = safeRenderZoom < 0.35;
+  const boundsW = Math.max(0, stroke.bounds.maxX - stroke.bounds.minX);
+  const boundsH = Math.max(0, stroke.bounds.maxY - stroke.bounds.minY);
+  const screenMax = Math.max(boundsW, boundsH) * safeRenderZoom;
+
+  if (useLod && screenMax < 1.2) {
+    return;
+  }
+
   const isHighlighter = stroke.tool === 'highlighter';
   if (stroke.shape) {
     drawShapeGeometry(
@@ -326,7 +337,40 @@ export function drawCommittedStroke(
   ctx.globalAlpha = preset && preset.grainAlpha > 0 ? effectiveAlpha * 0.85 : effectiveAlpha;
   ctx.fillStyle = resolvedColor;
 
-  if (preset && preset.shadowBlurFactor > 0) {
+  if (useLod) {
+    if (screenMax < 10) {
+      const minDim = 1.5 / Math.max(0.005, safeRenderZoom);
+      ctx.fillRect(
+        stroke.bounds.minX,
+        stroke.bounds.minY,
+        Math.max(boundsW, minDim),
+        Math.max(boundsH, minDim),
+      );
+      ctx.restore();
+      return;
+    }
+
+    if (safeRenderZoom < 0.12 && stroke.points.length > 24) {
+      const pts = stroke.points;
+      const stride = Math.max(2, Math.ceil(pts.length / 16));
+      ctx.strokeStyle = resolvedColor;
+      ctx.lineWidth = Math.max(stroke.size, 1.25 / Math.max(0.005, safeRenderZoom));
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = stride; i < pts.length; i += stride) {
+        ctx.lineTo(pts[i].x, pts[i].y);
+      }
+      const tail = pts[pts.length - 1];
+      ctx.lineTo(tail.x, tail.y);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+  }
+
+  if (!useLod && preset && preset.shadowBlurFactor > 0) {
     ctx.shadowColor = resolvedColor;
     ctx.shadowBlur = Math.max(2, stroke.size * preset.shadowBlurFactor);
   }
@@ -335,7 +379,7 @@ export function drawCommittedStroke(
   ctx.fill(path);
   ctx.restore();
 
-  if (preset && preset.grainAlpha > 0) {
+  if (!useLod && preset && preset.grainAlpha > 0) {
     drawGrainAccent(
       ctx,
       stroke.points,

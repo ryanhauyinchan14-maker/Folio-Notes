@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { MoreVertical } from 'lucide-react';
+import { Check, MoreVertical } from 'lucide-react';
 import type { Notebook } from '../../types/notes';
 import { getTagColorStyle } from '../../utils/studioTags';
 import { CoverPreview } from './CoverPreview';
@@ -34,8 +34,11 @@ interface BookTiltCardProps {
   matchExcerpt?: string | null;
   menuOpen: boolean;
   opening?: boolean;
+  selectionMode?: boolean;
+  selected?: boolean;
   onOpen: (notebook: Notebook) => void;
   onToggleMenu: (notebookId: string) => void;
+  onToggleSelect?: (notebookId: string, shiftKey: boolean) => void;
   onSelectTag?: (tag: string) => void;
   menuNode?: React.ReactNode;
 }
@@ -47,8 +50,11 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
   matchExcerpt,
   menuOpen,
   opening = false,
+  selectionMode = false,
+  selected = false,
   onOpen,
   onToggleMenu,
+  onToggleSelect,
   onSelectTag,
   menuNode,
 }) => {
@@ -115,16 +121,17 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
     };
   }, []);
 
-  // Guardrail #3: Pause 3D tilt cleanly while the popover menu is open or reduced motion is requested
+  // Guardrail #3: Pause 3D tilt cleanly while the popover menu is open, in selection mode, or reduced motion is requested
   useEffect(() => {
-    if (menuOpen || reducedMotion) {
+    if (menuOpen || selectionMode || reducedMotion) {
       resetVisualTilt();
     }
-  }, [menuOpen, reducedMotion, resetVisualTilt]);
+  }, [menuOpen, selectionMode, reducedMotion, resetVisualTilt]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (
       menuOpen ||
+      selectionMode ||
       reducedMotion ||
       e.pointerType === 'touch' ||
       pressingRef.current ||
@@ -147,7 +154,7 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
     if (rafRef.current === null && typeof window !== 'undefined') {
       rafRef.current = window.requestAnimationFrame(() => {
         rafRef.current = null;
-        if (menuOpen || reducedMotion || pressingRef.current) return;
+        if (menuOpen || selectionMode || reducedMotion || pressingRef.current) return;
         const t = lastTiltRef.current;
         writeVisualTransform(t.rx, t.ry, t.mx, t.my, t.active, false);
       });
@@ -155,7 +162,7 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0 || reducedMotion) return;
+    if (selectionMode || e.button !== 0 || reducedMotion) return;
     if (rafRef.current !== null && typeof window !== 'undefined') {
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -168,7 +175,7 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
   const handlePointerUpOrCancel = () => {
     if (!pressingRef.current) return;
     pressingRef.current = false;
-    if (menuOpen || reducedMotion) {
+    if (menuOpen || selectionMode || reducedMotion) {
       resetVisualTilt();
       return;
     }
@@ -184,52 +191,96 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
     <div
       data-testid={`book-tilt-card-${notebook.id}`}
       data-menu-open={menuOpen ? 'true' : 'false'}
+      data-selected={selected ? 'true' : 'false'}
       style={{ animationDelay: `${Math.min(index * 28, 220)}ms` }}
       className={`folio-card-enter group relative flex flex-col ${
         menuOpen ? 'z-40' : 'z-0 hover:z-10'
       }`}
     >
-      {/* Stationary outer button prevents 3D CSS transforms / active-scale shrink from dropping clicks */}
-      <button
-        type="button"
-        draggable={false}
-        data-testid={`book-card-open-surface-${notebook.id}`}
-        aria-label={`${notebook.isLocked ? 'Unlock' : 'Open'} ${notebook.title}`}
-        aria-busy={opening ? 'true' : undefined}
-        onPointerMove={handlePointerMove}
-        onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerUpOrCancel}
-        onPointerCancel={handlePointerUpOrCancel}
-        onPointerLeave={handlePointerLeave}
-        onClick={() => onOpen(notebook)}
-        style={{ perspective: '920px' }}
-        className="relative block aspect-[3/4] w-full cursor-pointer touch-manipulation select-none rounded-2xl text-left focus-visible:outline-2 focus-visible:outline-[var(--crimson-500)]"
+      {/* Stationary outer wrapper keeps cover button & top-right selection checkbox as clean sibling controls */}
+      <div
+        className={`relative aspect-[3/4] w-full rounded-2xl transition-all duration-150 ${
+          selectionMode && selected
+            ? 'ring-[2.5px] ring-[var(--crimson-500)] ring-offset-2 ring-offset-[var(--surface-canvas)]'
+            : ''
+        }`}
       >
-        <div
-          ref={tiltVisualRef}
-          data-testid={`book-card-visual-${notebook.id}`}
-          className={`pointer-events-none relative h-full w-full ${opening ? 'opacity-80' : ''}`}
-          style={{
-            transform: 'rotateX(0deg) rotateY(0deg) translateY(0px) scale(1)',
-            transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        <button
+          type="button"
+          draggable={false}
+          data-testid={`book-card-open-surface-${notebook.id}`}
+          aria-label={
+            selectionMode
+              ? `${selected ? 'Deselect' : 'Select'} ${notebook.title}`
+              : `${notebook.isLocked ? 'Unlock' : 'Open'} ${notebook.title}`
+          }
+          aria-pressed={selectionMode ? selected : undefined}
+          aria-busy={opening ? 'true' : undefined}
+          onPointerMove={handlePointerMove}
+          onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUpOrCancel}
+          onPointerCancel={handlePointerUpOrCancel}
+          onPointerLeave={handlePointerLeave}
+          onClick={(e) => {
+            if (selectionMode) {
+              onToggleSelect?.(notebook.id, e.shiftKey);
+            } else {
+              onOpen(notebook);
+            }
           }}
+          style={{ perspective: '920px' }}
+          className="relative block h-full w-full cursor-pointer touch-manipulation select-none rounded-2xl text-left focus-visible:outline-2 focus-visible:outline-[var(--crimson-500)]"
         >
-          <CoverPreview
-            cover={notebook.cover}
-            title={notebook.title}
-            mode={notebook.mode}
-            locked={Boolean(notebook.isLocked)}
-            pinned={Boolean(notebook.pinned)}
-            className="h-full w-full"
-          />
           <div
-            ref={sheenRef}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-25 rounded-2xl transition-opacity duration-200"
-            style={{ opacity: 0 }}
-          />
-        </div>
-      </button>
+            ref={tiltVisualRef}
+            data-testid={`book-card-visual-${notebook.id}`}
+            className={`pointer-events-none relative h-full w-full transition-transform duration-150 ${
+              opening ? 'opacity-80' : ''
+            } ${selectionMode && selected ? 'scale-[0.95]' : ''}`}
+            style={{
+              transform: 'rotateX(0deg) rotateY(0deg) translateY(0px) scale(1)',
+              transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            <CoverPreview
+              cover={notebook.cover}
+              title={notebook.title}
+              mode={notebook.mode}
+              locked={Boolean(notebook.isLocked)}
+              pinned={Boolean(notebook.pinned)}
+              selectionMode={selectionMode}
+              className="h-full w-full"
+            />
+            <div
+              ref={sheenRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-25 rounded-2xl transition-opacity duration-200"
+              style={{ opacity: 0 }}
+            />
+          </div>
+        </button>
+
+        {selectionMode && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={selected}
+            data-testid={`notebook-select-checkbox-${notebook.id}`}
+            aria-label={`${selected ? 'Deselect' : 'Select'} ${notebook.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect?.(notebook.id, e.shiftKey);
+            }}
+            className={`folio-press absolute right-2 top-2 z-30 flex h-6 w-6 items-center justify-center rounded-lg border-2 shadow-sm transition-all duration-150 ${
+              selected
+                ? 'scale-105 border-[var(--crimson-500)] bg-[var(--crimson-500)] text-white shadow-md'
+                : 'border-[var(--navy-900)]/45 bg-white/92 text-transparent backdrop-blur-sm hover:scale-105 hover:border-[var(--crimson-500)]'
+            }`}
+          >
+            <Check className="h-3.5 w-3.5 stroke-[3]" />
+          </button>
+        )}
+      </div>
 
       {/* Metadata Row — entire title + subtitle region is clickable */}
       <div className="mt-2.5 flex items-start justify-between gap-1 px-0.5">
@@ -237,7 +288,13 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
           type="button"
           draggable={false}
           data-testid={`book-card-meta-open-${notebook.id}`}
-          onClick={() => onOpen(notebook)}
+          onClick={(e) => {
+            if (selectionMode) {
+              onToggleSelect?.(notebook.id, e.shiftKey);
+            } else {
+              onOpen(notebook);
+            }
+          }}
           className="group/meta min-w-0 flex-1 cursor-pointer touch-manipulation select-none rounded-lg text-left focus-visible:outline-2 focus-visible:outline-[var(--crimson-500)]"
         >
           <div className="block w-full truncate text-sm font-bold text-[var(--navy-900)] transition duration-150 group-hover/meta:text-[var(--crimson-500)]">
@@ -255,18 +312,20 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
           </div>
         </button>
 
-        <button
-          type="button"
-          aria-label={`Notebook options for ${notebook.title}`}
-          aria-expanded={menuOpen}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleMenu(notebook.id);
-          }}
-          className="folio-press rounded-lg p-1 text-[var(--navy-600)] opacity-85 hover:bg-[var(--surface-elevated)] hover:text-[var(--navy-900)] group-hover:opacity-100"
-        >
-          <MoreVertical className="h-4 w-4" />
-        </button>
+        {!selectionMode && (
+          <button
+            type="button"
+            aria-label={`Notebook options for ${notebook.title}`}
+            aria-expanded={menuOpen}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMenu(notebook.id);
+            }}
+            className="folio-press rounded-lg p-1 text-[var(--navy-600)] opacity-85 hover:bg-[var(--surface-elevated)] hover:text-[var(--navy-900)] group-hover:opacity-100"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Color-Coded Tags & Search Match Excerpt */}
@@ -311,7 +370,7 @@ const BookTiltCardInner: React.FC<BookTiltCardProps> = ({
       )}
 
       {/* Menu Popover renders OUTSIDE transformed cover layer so it sits cleanly above neighbors */}
-      {menuNode}
+      {!selectionMode && menuNode}
     </div>
   );
 };

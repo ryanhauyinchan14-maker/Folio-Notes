@@ -128,9 +128,10 @@ describe('7-day Trash in Settings & 5-second Ctrl+Z Delete Undo', () => {
     expect(await repository.getTrashedNotebooks(expiredNow)).toHaveLength(0);
   });
 
-  it('keeps Vault-locked notebooks encrypted in Trash and decryptable after restore', async () => {
+  it('keeps Vault-locked Docs encrypted in Trash and decryptable after restore', async () => {
     const lockedNb = await useAppStore.getState().createNotebook({
       title: 'Sealed Notes',
+      mode: 'notes',
       folderId: null,
       cover: COVER_PRESETS[2].cover,
       paper: { ...DEFAULT_PAPER_CONFIG },
@@ -138,26 +139,20 @@ describe('7-day Trash in Settings & 5-second Ctrl+Z Delete Undo', () => {
     });
 
     const pageId = lockedNb.pageOrder[0];
-    await repository.savePageStrokes(
+    await repository.saveNoteDocument(
       lockedNb.id,
       pageId,
-      [
-        {
-          id: 'vault-stroke-1',
-          tool: 'pen',
-          color: '#072D59',
-          size: 4,
-          opacity: 1,
-          simulatePressure: false,
-          points: [
-            { x: 10, y: 10, pressure: 0.5 },
-            { x: 50, y: 50, pressure: 0.5 },
-          ],
-          bounds: { minX: 6, minY: 6, maxX: 54, maxY: 54 },
-          createdAt: Date.now(),
+      {
+        contentJson: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Top Secret Doc Body' }] }],
         },
-      ],
-      undefined,
+        contentHtml: '<p>Top Secret Doc Body</p>',
+        plainText: 'Top Secret Doc Body',
+        pageStyle: 'paginated',
+        pageMargins: 'normal',
+        defaultFont: 'Inter, system-ui, sans-serif',
+      },
       null,
     );
 
@@ -170,14 +165,14 @@ describe('7-day Trash in Settings & 5-second Ctrl+Z Delete Undo', () => {
     const trashed = await db.trashedNotebooks.get(lockedNb.id);
     expect(trashed).toBeDefined();
     expect(trashed?.notebook.isLocked).toBe(true);
-    expect(trashed?.pages[0].strokes).toEqual([]);
+    expect(trashed?.pages[0].noteData).toBeNull();
     expect(trashed?.pages[0].encryptedStrokes?.ciphertext).toBeTruthy();
 
     await useAppStore.getState().restoreTrashedNotebook(lockedNb.id);
     const masterKey = await unlockMasterKeyWithPassword('VaultPass123!', false);
     const decrypted = await repository.getNotebookWithPages(lockedNb.id, masterKey);
     expect(decrypted?.notebook.isLocked).toBe(true);
-    expect(decrypted?.pages[0].strokes).toHaveLength(1);
+    expect(decrypted?.pages[0].noteData?.plainText).toBe('Top Secret Doc Body');
   });
 
   it('supports Ctrl+Z to restore a deleted notebook within 5 seconds, expires Ctrl+Z after 5 seconds while keeping it in Settings Trash, and manages Trash in SettingsModal', async () => {

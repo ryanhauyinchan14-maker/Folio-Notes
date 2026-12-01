@@ -7,6 +7,9 @@ import { parseWindowsFontRegistryOutput } from '../../../electron/systemFontsCor
 import { db } from '../../db/database';
 import { useAppStore } from '../../store/useAppStore';
 import { SettingsModal } from '../../components/modals/SettingsModal';
+import { NotesFormattingToolbar } from '../../components/notes/NotesFormattingToolbar';
+import { SlidesPropertyBar } from '../../components/slides/SlidesPropertyBar';
+import type { Editor } from '@tiptap/react';
 import {
   getWorkspacePreferences,
   sanitizeWorkspacePreferences,
@@ -14,6 +17,8 @@ import {
 } from '../settings';
 import {
   applyInterfaceFontToRuntime,
+  applyWorkspaceFontsToRuntime,
+  createDefaultAreaFonts,
   DEFAULT_INTERFACE_FONT_ID,
   INTERFACE_FONT_PRESETS,
   sanitizeCustomFontName,
@@ -33,14 +38,18 @@ describe('v1.4.17 Interface Font system, presets, Google/OS custom fonts & local
     document.documentElement.style.removeProperty('--font-mono');
     delete document.documentElement.dataset.interfaceFont;
     delete document.documentElement.dataset.interfaceFontName;
+    delete document.documentElement.dataset.areaFonts;
     document.head
-      .querySelectorAll('link[data-folio-font-sheet], style[data-folio-custom-google-font]')
+      .querySelectorAll(
+        'link[data-folio-font-sheet], style[data-folio-custom-google-font], style[data-folio-area-fonts]',
+      )
       .forEach((el) => el.remove());
 
     await db.customFonts.clear();
     useAppStore.setState({
       interfaceFontId: DEFAULT_INTERFACE_FONT_ID,
       interfaceCustomFont: '',
+      areaFonts: createDefaultAreaFonts(),
       uploadedFonts: [],
     });
 
@@ -292,5 +301,268 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts
     });
     expect(useAppStore.getState().interfaceFontId).toBe('folio-default');
     expect(await db.customFonts.count()).toBe(0);
+  });
+
+  it('persists per-area and role fonts cleanly, emits scoped CSS only for overridden areas, and cleans up deleted uploads', async () => {
+    const saved = sanitizeWorkspacePreferences({
+      areaFonts: {
+        global: { fontId: 'folio-default', customFont: '' },
+        slides: {
+          fontId: 'plus-jakarta-sans',
+          customFont: '',
+          display: { fontId: 'fraunces', customFont: '' },
+        },
+        shelf: { fontId: '', customFont: '' },
+        canvas: { fontId: '', customFont: '' },
+        notes: { fontId: '', customFont: '' },
+      },
+    });
+    saveWorkspacePreferences(saved);
+    const loaded = getWorkspacePreferences();
+    expect(loaded.areaFonts.slides.fontId).toBe('plus-jakarta-sans');
+    expect(loaded.areaFonts.slides.display?.fontId).toBe('fraunces');
+    expect(loaded.areaFonts.canvas.fontId).toBe('');
+
+    await applyWorkspaceFontsToRuntime(loaded.areaFonts);
+
+    // Whole app root stays clean default while Slides gets scoped CSS vars
+    expect(document.documentElement.style.getPropertyValue('--font-sans')).toBe('');
+    expect(document.documentElement.dataset.areaFonts).toBe('slides');
+
+    const areaStyle = document.head.querySelector('style[data-folio-area-fonts="true"]');
+    expect(areaStyle).not.toBeNull();
+    const cssText = areaStyle?.textContent ?? '';
+    expect(cssText).toContain('[data-folio-font-area="slides"]');
+    expect(cssText).toContain('"Plus Jakarta Sans"');
+    expect(cssText).toContain('"Fraunces"');
+    expect(cssText).not.toContain('[data-folio-font-area="canvas"]');
+
+    // Importing a custom file specifically for slides works and cleans up on delete
+    const slideFont = new File([new Uint8Array([0, 1, 0, 0])], 'SlideDeck-Bold.ttf', {
+      type: 'font/ttf',
+    });
+    Object.defineProperty(slideFont, 'arrayBuffer', {
+      value: async () => new Uint8Array([0, 1, 0, 0]).buffer,
+    });
+    const res = await useAppStore.getState().importCustomInterfaceFont(slideFont, {
+      area: 'slides',
+      role: 'display',
+    });
+    expect(res.ok).toBe(true);
+    expect(useAppStore.getState().areaFonts.slides.display?.fontId).toBe(res.fontId);
+    expect(useAppStore.getState().interfaceFontId).toBe('folio-default');
+
+    const uploadedId = res.fontId!.replace('uploaded:', '');
+    await useAppStore.getState().deleteCustomInterfaceFont(uploadedId);
+    expect(useAppStore.getState().areaFonts.slides.display).toBeUndefined();
+  });
+
+  it('lets users control only Presentation Area fonts from General Settings and refine roles in Font Studio', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Offline test'));
+
+    await act(async () => {
+      root.render(
+        <SettingsModal open initialTab="general" onClose={() => {}} />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-testid="settings-general-area-fonts"]')).not.toBeNull();
+    const slidesSelectBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-general-area-font-select-slides"]',
+    )!;
+    expect(slidesSelectBtn).not.toBeNull();
+
+    // Open custom font menu and verify every option renders in its own typeface
+    await act(async () => {
+      slidesSelectBtn.click();
+      await Promise.resolve();
+    });
+
+    const slidesMenu = document.body.querySelector<HTMLElement>(
+      '[data-testid="settings-general-area-font-select-slides-menu"]',
+    )!;
+    expect(slidesMenu).not.toBeNull();
+
+    const getOptionLabelFont = (menu: HTMLElement, val: string) =>
+      menu.querySelector<HTMLElement>(`[role="option"][data-font-value="${val}"] > span > span`)
+        ?.style.fontFamily ?? '';
+
+    expect(getOptionLabelFont(slidesMenu, 'newsreader')).toContain('Newsreader');
+    expect(getOptionLabelFont(slidesMenu, 'fraunces')).toContain('Fraunces');
+    expect(getOptionLabelFont(slidesMenu, 'inter')).toContain('Inter');
+    expect(getOptionLabelFont(slidesMenu, 'custom:Arial')).toContain('Arial');
+
+    // Change ONLY Presentation Area font in General settings -> Whole App stays Folio Default
+    await act(async () => {
+      slidesMenu
+        .querySelector<HTMLButtonElement>('[role="option"][data-font-value="newsreader"]')!
+        .click();
+      await Promise.resolve();
+    });
+
+    expect(useAppStore.getState().areaFonts.slides.fontId).toBe('newsreader');
+    expect(useAppStore.getState().interfaceFontId).toBe('folio-default');
+    expect(
+      container.querySelector('[data-testid="settings-general-area-font-badge-slides"]')?.textContent,
+    ).toBe('Newsreader');
+    expect(
+      container.querySelector('[data-testid="settings-general-area-font-badge-slides"]')?.getAttribute('style'),
+    ).toContain('Newsreader');
+
+    const areaStyle = document.head.querySelector('style[data-folio-area-fonts="true"]');
+    expect(areaStyle?.textContent).toContain('[data-folio-font-area="slides"]');
+    expect(areaStyle?.textContent).toContain('"Newsreader"');
+
+    // Click "Roles" next to Presentation Area -> jumps directly to Appearance Font Studio targeted at Presentations
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="settings-general-area-font-customize-slides"]')!
+        .click();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-testid="settings-panel-appearance"]')).not.toBeNull();
+    expect(
+      container
+        .querySelector('[data-testid="settings-font-area-slides"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // Switch role to Headings and choose Fraunces for Presentation Headings only
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-font-role-display"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-font-preset-fraunces"]')!.click();
+      await Promise.resolve();
+    });
+
+    expect(useAppStore.getState().areaFonts.slides.fontId).toBe('newsreader');
+    expect(useAppStore.getState().areaFonts.slides.display?.fontId).toBe('fraunces');
+    expect(useAppStore.getState().areaFonts.canvas.fontId).toBe('');
+
+    // Reset Presentation Area back to Inherit Whole App
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="settings-area-font-inherit"]')!.click();
+      await Promise.resolve();
+    });
+
+    expect(useAppStore.getState().areaFonts.slides.fontId).toBe('');
+    expect(useAppStore.getState().areaFonts.slides.display).toBeUndefined();
+    expect(document.documentElement.dataset.areaFonts).toBeUndefined();
+  });
+
+  it('renders font pickers in Notes and Slides toolbars with every font displayed in its own typeface including Arial', async () => {
+    const appliedNotesFonts: string[] = [];
+    const onDefaultNotesFont = vi.fn();
+    const onUpdateSlideElement = vi.fn();
+
+    const chainProxy = {
+      focus: () => chainProxy,
+      setFontFamily: (font: string) => {
+        appliedNotesFonts.push(font);
+        return chainProxy;
+      },
+      run: () => true,
+    };
+
+    const mockEditor = {
+      getAttributes: () => ({ fontFamily: '' }),
+      isActive: () => false,
+      can: () => ({ undo: () => false, redo: () => false }),
+      chain: () => chainProxy,
+    } as unknown as Editor;
+
+    await act(async () => {
+      root.render(
+        <>
+          <NotesFormattingToolbar
+            editor={mockEditor}
+            pageStyle="paginated"
+            pageMargins="normal"
+            fontStack="Inter, system-ui, sans-serif"
+            onChangePageStyle={() => {}}
+            onChangePageMargins={() => {}}
+            onChangeDefaultFont={onDefaultNotesFont}
+            onTriggerImageUpload={() => {}}
+          />
+          <SlidesPropertyBar
+            selectedElement={{
+              id: 'txt-1',
+              kind: 'text',
+              x: 40,
+              y: 40,
+              width: 300,
+              height: 80,
+              rotation: 0,
+              opacity: 1,
+              text: 'Hello',
+              fontFamily: 'Plus Jakarta Sans, sans-serif',
+              fontSize: 28,
+              color: '#072D59',
+              bold: false,
+              italic: false,
+              align: 'left',
+              lineHeight: 1.3,
+              padding: 8,
+              zIndex: 1,
+            }}
+            selectedCount={1}
+            transition="none"
+            onChangeTransition={() => {}}
+            onOpenResize={() => {}}
+            onUpdateElement={onUpdateSlideElement}
+            onBringForward={() => {}}
+            onSendBackward={() => {}}
+            onDuplicateSelected={() => {}}
+            onToggleLock={() => {}}
+            onDeleteSelected={() => {}}
+          />
+        </>,
+      );
+    });
+
+    // Open Notes font picker and verify self-styled options
+    const notesBtn = container.querySelector<HTMLButtonElement>('[data-testid="notes-font-select"]')!;
+    expect(notesBtn).not.toBeNull();
+    await act(async () => {
+      notesBtn.click();
+    });
+    const notesMenu = document.body.querySelector<HTMLElement>('[data-testid="notes-font-select-menu"]')!;
+    expect(notesMenu).not.toBeNull();
+    const notesArialOpt = notesMenu.querySelector<HTMLButtonElement>(
+      '[role="option"][data-font-value=\'"Arial", sans-serif\']',
+    )!;
+    expect(notesArialOpt).not.toBeNull();
+    expect(notesArialOpt.querySelector<HTMLElement>('span > span')?.style.fontFamily).toContain('Arial');
+
+    await act(async () => {
+      notesArialOpt.click();
+    });
+    expect(appliedNotesFonts[0]).toContain('Arial');
+    expect(onDefaultNotesFont).toHaveBeenCalledWith('"Arial", sans-serif');
+
+    // Open Slides font picker and verify self-styled options
+    const slidesBtn = container.querySelector<HTMLButtonElement>('[data-testid="slides-font-select"]')!;
+    expect(slidesBtn).not.toBeNull();
+    await act(async () => {
+      slidesBtn.click();
+    });
+    const slidesMenu = document.body.querySelector<HTMLElement>('[data-testid="slides-font-select-menu"]')!;
+    expect(slidesMenu).not.toBeNull();
+    const slideOpts = Array.from(slidesMenu.querySelectorAll<HTMLElement>('[role="option"] > span > span'));
+    expect(slideOpts.length).toBeGreaterThan(10);
+    for (const labelSpan of slideOpts) {
+      expect(labelSpan.style.fontFamily).toBeTruthy();
+    }
+    const slidesArialOpt = slidesMenu.querySelector<HTMLButtonElement>(
+      '[role="option"][data-font-value=\'"Arial", sans-serif\']',
+    )!;
+    expect(slidesArialOpt).not.toBeNull();
+    await act(async () => {
+      slidesArialOpt.click();
+    });
+    expect(onUpdateSlideElement).toHaveBeenCalledWith({ fontFamily: '"Arial", sans-serif' });
   });
 });

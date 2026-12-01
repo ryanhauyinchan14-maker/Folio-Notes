@@ -121,8 +121,33 @@ describe('NotesRepository (IndexedDB persistence & templates)', () => {
     };
 
     const { masterKey } = await initializeVault('TestVault99!', generateRecoveryKey(), 10_000);
+
+    // Non-Doc modes (canvas notebook, whiteboard, slides) must reject Vault Lock
+    const { notebook: canvasNb } = await repo.createNotebook({
+      title: 'Sketch Board',
+      mode: 'notebook',
+      folderId: null,
+      cover: COVER_PRESETS[0].cover,
+    });
+    const { notebook: whiteboardNb } = await repo.createNotebook({
+      title: 'Infinite Board',
+      mode: 'whiteboard',
+      folderId: null,
+      cover: COVER_PRESETS[0].cover,
+    });
+    const { notebook: slidesNb } = await repo.createNotebook({
+      title: 'Deck',
+      mode: 'slides',
+      folderId: null,
+      cover: COVER_PRESETS[0].cover,
+    });
+    await expect(repo.lockNotebook(canvasNb.id, masterKey)).rejects.toThrow(/only available for Docs/i);
+    await expect(repo.lockNotebook(whiteboardNb.id, masterKey)).rejects.toThrow(/only available for Docs/i);
+    await expect(repo.lockNotebook(slidesNb.id, masterKey)).rejects.toThrow(/only available for Docs/i);
+
     const { notebook, firstPage } = await repo.createNotebook({
       title: 'Private Journal',
+      mode: 'notes',
       folderId: null,
       cover: COVER_PRESETS[0].cover,
     });
@@ -287,6 +312,7 @@ describe('NotesRepository (IndexedDB persistence & templates)', () => {
 
     const { notebook: secretNb } = await repo1.createNotebook({
       title: 'Secret Diary',
+      mode: 'notes',
       folderId: null,
       cover: COVER_PRESETS[0].cover,
     });

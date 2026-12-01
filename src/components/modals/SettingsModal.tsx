@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { DebouncedColorInput } from '../common/DebouncedColorInput';
 import { DraggableRangeSlider } from '../common/DraggableRangeSlider';
+import { FontSelectDropdown, type FontSelectOption } from '../common/FontSelectDropdown';
 import { MorphingPill, useMorphingIndicator } from '../common/MorphingIndicator';
 import { PaperShaderBackdrop } from '../common/PaperShaderBackdrop';
 import { testAiConnection } from '../../ai/aiClient';
@@ -55,12 +56,23 @@ import {
   resolveActiveAiConfig,
 } from '../../utils/settings';
 import {
-  applyInterfaceFontToRuntime,
-  DEFAULT_INTERFACE_FONT_ID,
+  applyWorkspaceFontsToRuntime,
+  COMMON_SYSTEM_FONT_NAMES,
   ensureCuratedPreviewFontsLoaded,
+  FONT_AREA_META,
+  FONT_AREA_ORDER,
+  FONT_ROLE_META,
+  type FontAreaId,
+  type FontRoleId,
   getActiveInterfaceFontLabel,
+  getAreaFontSummaryLabel,
+  getEffectiveRoleChoice,
+  hasAreaFontOverride,
   INTERFACE_FONT_PRESETS,
   type InterfaceFontCategory,
+  preloadUploadedFontFaces,
+  resolveEffectiveAreaStacks,
+  resolveSingleChoiceStacks,
   sanitizeCustomFontName,
 } from '../../utils/uiFonts';
 import { DEFAULT_UI_SCALE } from '../../utils/uiZoom';
@@ -107,8 +119,8 @@ const SETTINGS_TABS: Array<{
   },
   {
     id: 'vault',
-    label: 'Privacy & Vault',
-    desc: 'Password & encryption',
+    label: 'Docs Vault',
+    desc: 'Doc password & encryption',
     icon: <Shield className="h-4 w-4" />,
   },
   {
@@ -149,8 +161,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const setDeskBackdrop = useAppStore((s) => s.setDeskBackdrop);
   const interfaceFontId = useAppStore((s) => s.interfaceFontId);
   const interfaceCustomFont = useAppStore((s) => s.interfaceCustomFont);
+  const areaFonts = useAppStore((s) => s.areaFonts);
   const uploadedFonts = useAppStore((s) => s.uploadedFonts);
-  const setInterfaceFont = useAppStore((s) => s.setInterfaceFont);
+  const setAreaFont = useAppStore((s) => s.setAreaFont);
+  const resetAreaFont = useAppStore((s) => s.resetAreaFont);
   const importCustomInterfaceFont = useAppStore((s) => s.importCustomInterfaceFont);
   const deleteCustomInterfaceFont = useAppStore((s) => s.deleteCustomInterfaceFont);
   const uiSoundsEnabled = useAppStore((s) => s.uiSoundsEnabled);
@@ -210,6 +224,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [uiScaleDraftPct, setUiScaleDraftPct] = useState<number | null>(null);
 
   // Interface Font picker state
+  const [fontTargetArea, setFontTargetArea] = useState<FontAreaId>('global');
+  const [fontTargetRole, setFontTargetRole] = useState<FontRoleId>('all');
   const [fontSearch, setFontSearch] = useState('');
   const [fontCategory, setFontCategory] = useState<
     'all' | InterfaceFontCategory | 'system' | 'imported'
@@ -273,6 +289,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTestResult(null);
     setHeadlineDraft(heroHeadline);
     setUiScaleDraftPct(null);
+    setFontTargetArea('global');
+    setFontTargetRole('all');
     setFontSearch('');
     setFontStatusMessage(null);
     setFontError(null);
@@ -302,8 +320,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open, initialTab]);
 
   useEffect(() => {
-    if (!open || activeTab !== 'appearance') return;
+    if (!open || (activeTab !== 'appearance' && activeTab !== 'general')) return;
     ensureCuratedPreviewFontsLoaded();
+    void preloadUploadedFontFaces();
     if (systemFontsLoaded) return;
     let cancelled = false;
     const loader = window.folioDesktop?.fonts?.listSystemFonts;
@@ -353,13 +372,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     [newPassword],
   );
 
+  const allSystemFonts = useMemo(() => {
+    const merged = new Map<string, string>();
+    for (const name of [...COMMON_SYSTEM_FONT_NAMES, ...systemFonts]) {
+      const clean = sanitizeCustomFontName(name);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!merged.has(key)) merged.set(key, clean);
+    }
+    return Array.from(merged.values()).sort((a, b) => a.localeCompare(b));
+  }, [systemFonts]);
+
   // Memoize Appearance font filtering so dragging the UI scale slider never refilters font lists
   const appearanceFontData = useMemo(() => {
+    const activeChoice = getEffectiveRoleChoice(fontTargetArea, fontTargetRole, areaFonts);
     const activeFontLabel = getActiveInterfaceFontLabel(
-      interfaceFontId,
-      interfaceCustomFont,
+      activeChoice.fontId,
+      activeChoice.customFont,
       uploadedFonts,
     );
+    const activeBadgeLabel =
+      activeChoice.inherited && fontTargetRole === 'all' && fontTargetArea !== 'global'
+        ? `Inherits ${activeFontLabel}`
+        : activeChoice.inherited && fontTargetRole !== 'all'
+          ? `Inherits ${activeFontLabel}`
+          : activeFontLabel;
     const normalizedFontQuery = fontSearch.trim().toLowerCase();
     const cleanedCustomCandidate = sanitizeCustomFontName(fontSearch);
     const exactPresetMatch = INTERFACE_FONT_PRESETS.some(
@@ -385,11 +422,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         )
       : [];
     const showSystemList =
-      systemFonts.length > 0 &&
+      allSystemFonts.length > 0 &&
       (fontCategory === 'system' ||
         (fontCategory === 'all' && normalizedFontQuery.length > 0));
     const matchingSystem = showSystemList
-      ? systemFonts
+      ? allSystemFonts
           .filter(
             (name) =>
               !normalizedFontQuery ||
@@ -407,8 +444,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       { id: 'serif', label: 'Serif' },
       { id: 'accessible', label: 'Accessible' },
       { id: 'mono', label: 'Mono & Script' },
-      ...(systemFonts.length > 0
-        ? [{ id: 'system' as const, label: `System (${systemFonts.length})` }]
+      ...(allSystemFonts.length > 0
+        ? [{ id: 'system' as const, label: `System (${allSystemFonts.length})` }]
         : []),
       ...(uploadedFonts.length > 0
         ? [{ id: 'imported' as const, label: `Imported (${uploadedFonts.length})` }]
@@ -416,7 +453,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ];
 
     return {
-      activeFontLabel,
+      activeChoice,
+      activeFontLabel: activeBadgeLabel,
       cleanedCustomCandidate,
       exactPresetMatch,
       matchingPresets,
@@ -424,7 +462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       matchingSystem,
       categoryTabs,
     };
-  }, [interfaceFontId, interfaceCustomFont, uploadedFonts, fontSearch, fontCategory, systemFonts]);
+  }, [areaFonts, fontTargetArea, fontTargetRole, uploadedFonts, fontSearch, fontCategory, allSystemFonts]);
 
   if (!open) return null;
 
@@ -624,7 +662,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleLockAllNow = async () => {
     const wasLockedOpen = Boolean(activeNotebook?.isLocked);
     await lockAllNotebooksNow();
-    setVaultNotice('All locked notebooks are sealed and Master Keys cleared from memory.');
+    setVaultNotice('All locked Docs are sealed and Master Keys cleared from memory.');
     if (wasLockedOpen) {
       onClose();
     }
@@ -676,6 +714,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           aria-modal="true"
           aria-labelledby="settings-modal-title"
           data-testid="settings-modal"
+          data-folio-font-area="global"
           className="folio-modal-card flex max-h-full w-full max-w-[740px] flex-col overflow-hidden rounded-2xl text-[var(--navy-900)] sm:h-[580px] sm:max-h-full"
           onClick={(e) => e.stopPropagation()}
         >
@@ -973,6 +1012,215 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Workspace Area Fonts (Control Whole App or Presentation Area / Shelf / Canvas / Notes individually) */}
+                  <div
+                    data-testid="settings-general-area-fonts"
+                    className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="folio-section-label">Workspace Area Fonts</div>
+                        <p className="mt-0.5 text-[11px] text-[var(--navy-600)]">
+                          Set a default font or customize only Presentation Area (Slides), Home Shelf, Canvas, or Notes.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="settings-general-open-font-studio"
+                        onClick={() => {
+                          setFontTargetArea('slides');
+                          setFontTargetRole('all');
+                          setActiveTab('appearance');
+                        }}
+                        className="folio-btn-secondary folio-press rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                      >
+                        Full Font Studio
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {FONT_AREA_ORDER.map((areaId) => {
+                        const meta = FONT_AREA_META[areaId];
+                        const cfg = areaFonts[areaId];
+                        const globalLabel = getActiveInterfaceFontLabel(
+                          interfaceFontId,
+                          interfaceCustomFont,
+                          uploadedFonts,
+                        );
+                        const globalStacks = resolveEffectiveAreaStacks(
+                          'global',
+                          areaFonts,
+                          uploadedFonts,
+                        );
+                        const areaStacks = resolveEffectiveAreaStacks(
+                          areaId,
+                          areaFonts,
+                          uploadedFonts,
+                        );
+                        const summaryLabel = getAreaFontSummaryLabel(
+                          areaId,
+                          areaFonts,
+                          uploadedFonts,
+                        );
+                        const hasOverride = hasAreaFontOverride(areaId, areaFonts);
+                        const selectValue =
+                          cfg.fontId === ''
+                            ? ''
+                            : cfg.fontId === 'custom'
+                              ? `custom:${cfg.customFont}`
+                              : cfg.fontId;
+                        const hasCustomOutsideSystem =
+                          cfg.fontId === 'custom' &&
+                          Boolean(cfg.customFont) &&
+                          !allSystemFonts.some(
+                            (n) => n.toLowerCase() === cfg.customFont.toLowerCase(),
+                          );
+                        const areaSelectOptions: FontSelectOption[] = [
+                          ...(areaId !== 'global'
+                            ? [
+                                {
+                                  value: '',
+                                  label: `Inherit Whole App (${globalLabel})`,
+                                  fontFamily: globalStacks.sans,
+                                },
+                              ]
+                            : []),
+                          ...(hasCustomOutsideSystem
+                            ? [
+                                {
+                                  value: `custom:${cfg.customFont}`,
+                                  label: cfg.customFont,
+                                  fontFamily: `"${cfg.customFont}", system-ui, sans-serif`,
+                                  group: 'Custom Font',
+                                },
+                              ]
+                            : []),
+                          ...INTERFACE_FONT_PRESETS.map((preset) => ({
+                            value: preset.id,
+                            label: preset.name,
+                            fontFamily: preset.previewStack,
+                            subtitle: preset.subtitle,
+                            group: 'Curated Fonts',
+                          })),
+                          ...uploadedFonts.map((uf) => ({
+                            value: `uploaded:${uf.id}`,
+                            label: uf.name,
+                            fontFamily: resolveSingleChoiceStacks(
+                              `uploaded:${uf.id}`,
+                              uf.name,
+                              uploadedFonts,
+                            ).sans,
+                            group: 'Imported Fonts',
+                          })),
+                          ...allSystemFonts.map((sysName) => ({
+                            value: `custom:${sysName}`,
+                            label: sysName,
+                            fontFamily: `"${sysName}", sans-serif`,
+                            group: 'System Fonts',
+                          })),
+                        ];
+
+                        return (
+                          <div
+                            key={areaId}
+                            data-testid={`settings-general-area-font-row-${areaId}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-bold text-[var(--navy-900)]">
+                                  {meta.label}
+                                </span>
+                                <span
+                                  data-testid={`settings-general-area-font-badge-${areaId}`}
+                                  style={{ fontFamily: areaStacks.sans }}
+                                  className="truncate rounded-full bg-[var(--surface-canvas)] px-2 py-0.5 text-[10px] font-semibold text-[var(--navy-600)] ring-1 ring-[var(--border-subtle)]"
+                                >
+                                  {summaryLabel}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <FontSelectDropdown
+                                testId={`settings-general-area-font-select-${areaId}`}
+                                ariaLabel={`${meta.label} font`}
+                                value={selectValue}
+                                options={areaSelectOptions}
+                                searchable
+                                onOpen={() => {
+                                  ensureCuratedPreviewFontsLoaded();
+                                  void preloadUploadedFontFaces();
+                                }}
+                                onChange={(nextVal) => {
+                                  if (nextVal === '') {
+                                    setAreaFont(areaId, '', '', 'all');
+                                    void applyWorkspaceFontsToRuntime(
+                                      useAppStore.getState().areaFonts,
+                                    );
+                                  } else if (nextVal.startsWith('custom:')) {
+                                    const customName = nextVal.slice(7);
+                                    const isLocalSystem = allSystemFonts.some(
+                                      (n) => n.toLowerCase() === customName.toLowerCase(),
+                                    );
+                                    setAreaFont(areaId, 'custom', customName, 'all');
+                                    void applyWorkspaceFontsToRuntime(
+                                      useAppStore.getState().areaFonts,
+                                      isLocalSystem ? { skipGoogleLookup: true } : undefined,
+                                    );
+                                  } else if (nextVal.startsWith('uploaded:')) {
+                                    const upId = nextVal.slice('uploaded:'.length);
+                                    const upMeta = uploadedFonts.find((f) => f.id === upId);
+                                    setAreaFont(areaId, nextVal, upMeta?.name ?? '', 'all');
+                                    void applyWorkspaceFontsToRuntime(
+                                      useAppStore.getState().areaFonts,
+                                    );
+                                  } else {
+                                    setAreaFont(areaId, nextVal, '', 'all');
+                                    void applyWorkspaceFontsToRuntime(
+                                      useAppStore.getState().areaFonts,
+                                    );
+                                  }
+                                }}
+                                triggerClassName="folio-input h-7 min-w-[140px] max-w-[190px] rounded-lg px-2 text-[11px] font-semibold"
+                              />
+
+                              <button
+                                type="button"
+                                data-testid={`settings-general-area-font-customize-${areaId}`}
+                                onClick={() => {
+                                  setFontTargetArea(areaId);
+                                  setFontTargetRole('all');
+                                  setActiveTab('appearance');
+                                }}
+                                className="folio-btn-secondary folio-press h-7 rounded-lg px-2 text-[11px] font-semibold"
+                              >
+                                Roles
+                              </button>
+
+                              {hasOverride && (
+                                <button
+                                  type="button"
+                                  data-testid={`settings-general-area-font-reset-${areaId}`}
+                                  aria-label={`Reset ${meta.label} font`}
+                                  onClick={() => {
+                                    resetAreaFont(areaId, 'all');
+                                    void applyWorkspaceFontsToRuntime(
+                                      useAppStore.getState().areaFonts,
+                                    );
+                                  }}
+                                  className="folio-press inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-canvas)] text-[var(--navy-600)] hover:text-[var(--navy-900)]"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Tool Dock Position */}
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3.5">
                     <div>
@@ -1125,9 +1373,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Interface Font Picker */}
+                  {/* Detailed Per-Area & Per-Role Font Studio */}
                   {(() => {
                     const {
+                      activeChoice,
                       activeFontLabel,
                       cleanedCustomCandidate,
                       exactPresetMatch,
@@ -1137,21 +1386,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       categoryTabs,
                     } = appearanceFontData;
 
+                    const targetAreaCfg = areaFonts[fontTargetArea];
+                    const targetHasRoleOverride =
+                      fontTargetRole !== 'all' && Boolean(targetAreaCfg[fontTargetRole]);
+                    const targetHasAnyOverride = hasAreaFontOverride(fontTargetArea, areaFonts);
+                    const previewStacks = resolveEffectiveAreaStacks(
+                      fontTargetArea,
+                      areaFonts,
+                      uploadedFonts,
+                    );
+                    const targetMeta = FONT_AREA_META[fontTargetArea];
+
+                    const applySelectionToTarget = (
+                      nextFontId: string,
+                      nextCustomName = '',
+                      knownSystem = false,
+                    ) => {
+                      setFontError(null);
+                      setFontStatusMessage(null);
+                      setAreaFont(fontTargetArea, nextFontId, nextCustomName, fontTargetRole);
+                      void applyWorkspaceFontsToRuntime(useAppStore.getState().areaFonts, {
+                        skipGoogleLookup: knownSystem,
+                      }).then((res) => {
+                        if (nextFontId === 'custom') {
+                          setFontStatusMessage(
+                            res.source === 'google'
+                              ? `Loaded Google Font "${sanitizeCustomFontName(nextCustomName)}" for ${targetMeta.shortLabel}.`
+                              : `Applied local system font "${sanitizeCustomFontName(nextCustomName)}" for ${targetMeta.shortLabel}.`,
+                          );
+                        }
+                      });
+                    };
+
                     const applyNamedCustomFont = (rawName: string, knownSystem = false) => {
                       const clean = sanitizeCustomFontName(rawName);
                       if (!clean) return;
-                      setFontError(null);
-                      setFontStatusMessage(null);
-                      setInterfaceFont('custom', clean);
-                      void applyInterfaceFontToRuntime('custom', clean, {
-                        skipGoogleLookup: knownSystem,
-                      }).then((res) => {
-                        setFontStatusMessage(
-                          res.source === 'google'
-                            ? `Loaded Google Font "${res.label}".`
-                            : `Applied local system font "${res.label}".`,
+                      applySelectionToTarget('custom', clean, knownSystem);
+                    };
+
+                    const isTargetChoiceSelected = (id: string, customName = ''): boolean => {
+                      if (fontTargetRole !== 'all') {
+                        const rc = targetAreaCfg[fontTargetRole];
+                        if (!rc) return false;
+                        if (id === 'custom') {
+                          return (
+                            rc.fontId === 'custom' &&
+                            rc.customFont.toLowerCase() === customName.toLowerCase()
+                          );
+                        }
+                        return rc.fontId === id;
+                      }
+                      if (id === 'custom') {
+                        return (
+                          activeChoice.fontId === 'custom' &&
+                          !activeChoice.inherited &&
+                          activeChoice.customFont.toLowerCase() === customName.toLowerCase()
                         );
-                      });
+                      }
+                      return activeChoice.fontId === id && !activeChoice.inherited;
                     };
 
                     return (
@@ -1161,7 +1453,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="folio-section-label">Interface Font</span>
+                            <span className="folio-section-label">Font Studio</span>
                             <span
                               data-testid="settings-active-font-badge"
                               className="rounded-full bg-[var(--surface-elevated)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--navy-900)] ring-1 ring-[var(--border-subtle)]"
@@ -1169,21 +1461,133 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {activeFontLabel}
                             </span>
                           </div>
-                          {interfaceFontId !== DEFAULT_INTERFACE_FONT_ID && (
-                            <button
-                              type="button"
-                              data-testid="settings-interface-font-reset"
-                              onClick={() => {
-                                setFontError(null);
-                                setFontStatusMessage(null);
-                                setInterfaceFont(DEFAULT_INTERFACE_FONT_ID, '');
-                                void applyInterfaceFontToRuntime(DEFAULT_INTERFACE_FONT_ID, '');
-                              }}
-                              className="folio-btn-secondary rounded-lg px-2 py-0.5 text-[11px] font-semibold"
-                            >
-                              Reset
-                            </button>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {targetHasRoleOverride && (
+                              <button
+                                type="button"
+                                data-testid="settings-role-font-clear"
+                                onClick={() => {
+                                  setFontError(null);
+                                  setFontStatusMessage(null);
+                                  resetAreaFont(fontTargetArea, fontTargetRole);
+                                  void applyWorkspaceFontsToRuntime(
+                                    useAppStore.getState().areaFonts,
+                                  );
+                                }}
+                                className="folio-btn-secondary rounded-lg px-2 py-0.5 text-[11px] font-semibold"
+                              >
+                                Reset Role
+                              </button>
+                            )}
+                            {fontTargetArea !== 'global' && targetHasAnyOverride && (
+                              <button
+                                type="button"
+                                data-testid="settings-area-font-inherit"
+                                onClick={() => {
+                                  setFontError(null);
+                                  setFontStatusMessage(null);
+                                  resetAreaFont(fontTargetArea, 'all');
+                                  void applyWorkspaceFontsToRuntime(
+                                    useAppStore.getState().areaFonts,
+                                  );
+                                }}
+                                className="folio-btn-secondary rounded-lg px-2 py-0.5 text-[11px] font-semibold"
+                              >
+                                Inherit Whole App
+                              </button>
+                            )}
+                            {fontTargetArea === 'global' && targetHasAnyOverride && (
+                              <button
+                                type="button"
+                                data-testid="settings-interface-font-reset"
+                                onClick={() => {
+                                  setFontError(null);
+                                  setFontStatusMessage(null);
+                                  resetAreaFont('global', 'all');
+                                  void applyWorkspaceFontsToRuntime(
+                                    useAppStore.getState().areaFonts,
+                                  );
+                                }}
+                                className="folio-btn-secondary rounded-lg px-2 py-0.5 text-[11px] font-semibold"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Area Scope Selector */}
+                        <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2.5">
+                          <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--navy-600)]">
+                            <span>Target Area</span>
+                            <span className="font-semibold normal-case tracking-normal">
+                              {targetMeta.description}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {FONT_AREA_ORDER.map((areaId) => {
+                              const meta = FONT_AREA_META[areaId];
+                              const active = fontTargetArea === areaId;
+                              const overridden = hasAreaFontOverride(areaId, areaFonts);
+                              return (
+                                <button
+                                  key={areaId}
+                                  type="button"
+                                  data-testid={`settings-font-area-${areaId}`}
+                                  aria-pressed={active}
+                                  onClick={() => setFontTargetArea(areaId)}
+                                  className={`folio-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                                    active
+                                      ? 'folio-glass-active'
+                                      : 'border border-[var(--border-subtle)] bg-[var(--surface-canvas)] text-[var(--navy-600)] hover:text-[var(--navy-900)]'
+                                  }`}
+                                >
+                                  <span>{meta.shortLabel}</span>
+                                  {overridden && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="h-1.5 w-1.5 rounded-full bg-[var(--crimson-500)]"
+                                    />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Typography Role Selector */}
+                          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                            <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-[var(--navy-600)]">
+                              Role:
+                            </span>
+                            {FONT_ROLE_META.map((role) => {
+                              const active = fontTargetRole === role.id;
+                              const roleOverridden =
+                                role.id !== 'all' && Boolean(targetAreaCfg[role.id]);
+                              return (
+                                <button
+                                  key={role.id}
+                                  type="button"
+                                  title={role.subtitle}
+                                  data-testid={`settings-font-role-${role.id}`}
+                                  aria-pressed={active}
+                                  onClick={() => setFontTargetRole(role.id)}
+                                  className={`folio-press inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
+                                    active
+                                      ? 'folio-glass-active'
+                                      : 'border border-[var(--border-subtle)] bg-[var(--surface-canvas)] text-[var(--navy-600)] hover:text-[var(--navy-900)]'
+                                  }`}
+                                >
+                                  <span>{role.label}</span>
+                                  {roleOverridden && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="h-1.5 w-1.5 rounded-full bg-[var(--crimson-500)]"
+                                    />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -1243,10 +1647,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               if (!file) return;
                               setFontError(null);
                               setFontStatusMessage(null);
-                              void importCustomInterfaceFont(file).then((res) => {
+                              void importCustomInterfaceFont(file, {
+                                area: fontTargetArea,
+                                role: fontTargetRole,
+                              }).then((res) => {
                                 if (res.ok && res.fontId) {
-                                  setFontStatusMessage(`Imported offline font "${res.name}".`);
-                                  void applyInterfaceFontToRuntime(res.fontId, res.name);
+                                  setFontStatusMessage(
+                                    `Imported offline font "${res.name}" for ${targetMeta.shortLabel}.`,
+                                  );
+                                  void applyWorkspaceFontsToRuntime(
+                                    useAppStore.getState().areaFonts,
+                                  );
                                 } else {
                                   setFontError(res.error ?? 'Failed to import font file.');
                                 }
@@ -1281,19 +1692,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {fontCategory !== 'system' &&
                             fontCategory !== 'imported' &&
                             matchingPresets.map((preset) => {
-                              const selected = interfaceFontId === preset.id;
+                              const selected = isTargetChoiceSelected(preset.id);
                               return (
                                 <button
                                   key={preset.id}
                                   type="button"
                                   data-testid={`settings-font-preset-${preset.id}`}
                                   aria-pressed={selected}
-                                  onClick={() => {
-                                    setFontError(null);
-                                    setFontStatusMessage(null);
-                                    setInterfaceFont(preset.id);
-                                    void applyInterfaceFontToRuntime(preset.id);
-                                  }}
+                                  onClick={() => applySelectionToTarget(preset.id)}
                                   className={`folio-press flex flex-col items-start rounded-xl border px-3 py-2 text-left ${
                                     selected
                                       ? 'border-[var(--crimson-500)] bg-[var(--surface-elevated)] text-[var(--navy-900)] ring-2 ring-[var(--crimson-glow)]'
@@ -1315,7 +1721,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                           {matchingUploaded.map((uf) => {
                             const ufId = `uploaded:${uf.id}`;
-                            const selected = interfaceFontId === ufId;
+                            const selected = isTargetChoiceSelected(ufId);
                             return (
                               <div
                                 key={uf.id}
@@ -1329,15 +1735,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   type="button"
                                   data-testid={`settings-font-uploaded-${uf.id}`}
                                   aria-pressed={selected}
-                                  onClick={() => {
-                                    setFontError(null);
-                                    setFontStatusMessage(null);
-                                    setInterfaceFont(ufId, uf.name);
-                                    void applyInterfaceFontToRuntime(ufId, uf.name);
-                                  }}
+                                  onClick={() => applySelectionToTarget(ufId, uf.name)}
                                   className="min-w-0 flex-1 text-left"
                                 >
-                                  <div className="truncate text-xs font-bold text-[var(--navy-900)]">
+                                  <div
+                                    style={{
+                                      fontFamily: resolveSingleChoiceStacks(
+                                        ufId,
+                                        uf.name,
+                                        uploadedFonts,
+                                      ).sans,
+                                    }}
+                                    className="truncate text-xs font-bold text-[var(--navy-900)]"
+                                  >
                                     {uf.name}
                                   </div>
                                   <div className="truncate text-[10px] text-[var(--navy-600)]">
@@ -1351,14 +1761,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   onClick={() => {
                                     setFontError(null);
                                     setFontStatusMessage(null);
-                                    const wasActive = interfaceFontId === ufId;
                                     void deleteCustomInterfaceFont(uf.id).then(() => {
-                                      if (wasActive) {
-                                        void applyInterfaceFontToRuntime(
-                                          DEFAULT_INTERFACE_FONT_ID,
-                                          '',
-                                        );
-                                      }
+                                      void applyWorkspaceFontsToRuntime(
+                                        useAppStore.getState().areaFonts,
+                                      );
                                     });
                                   }}
                                   className="folio-press rounded-lg p-1 text-[var(--navy-600)] hover:bg-[var(--state-danger-bg)] hover:text-[var(--state-danger-text)]"
@@ -1370,9 +1776,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           })}
 
                           {matchingSystem.map((sysName) => {
-                            const selected =
-                              interfaceFontId === 'custom' &&
-                              interfaceCustomFont.toLowerCase() === sysName.toLowerCase();
+                            const selected = isTargetChoiceSelected('custom', sysName);
                             return (
                               <button
                                 key={sysName}
@@ -1402,14 +1806,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                         <div
                           data-testid="settings-font-live-preview"
-                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2"
+                          style={{ fontFamily: previewStacks.sans }}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2.5"
                         >
-                          <div className="folio-display-heading text-sm font-bold text-[var(--navy-900)]">
-                            Your Notes, Ready.
+                          <div className="flex items-center justify-between gap-2">
+                            <div
+                              style={{ fontFamily: previewStacks.display }}
+                              className="text-sm font-bold text-[var(--navy-900)]"
+                            >
+                              {targetMeta.previewHeading}
+                            </div>
+                            <span
+                              style={{ fontFamily: previewStacks.mono }}
+                              className="rounded-md bg-[var(--surface-canvas)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--navy-600)] ring-1 ring-[var(--border-subtle)]"
+                            >
+                              {targetMeta.previewMono}
+                            </span>
                           </div>
                           <p className="mt-0.5 text-[11px] text-[var(--navy-600)]">
-                            Clean workspace menus, buttons, and 123 labels.
+                            {targetMeta.previewBody}
                           </p>
+                          <div className="mt-1 text-[10px] font-semibold text-[var(--navy-600)]">
+                            {fontTargetArea === 'global'
+                              ? 'Whole App Default'
+                              : previewStacks.inherited
+                                ? `Inheriting Whole App (${getActiveInterfaceFontLabel(interfaceFontId, interfaceCustomFont, uploadedFonts)})`
+                                : `Custom override active for ${targetMeta.shortLabel}`}
+                          </div>
                         </div>
 
                         {fontStatusMessage && (
@@ -1787,17 +2210,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <Shield className="mt-0.5 h-4 w-4 shrink-0 text-[var(--navy-900)]" />
                             <div>
                               <div className="text-xs font-bold text-[var(--navy-900)]">
-                                Block AI on Vault Locked Notebooks
+                                Block AI on Vault-Locked Docs
                               </div>
                               <p className="text-[11px] text-[var(--navy-600)]">
-                                Keep encrypted notebooks 100% offline by blocking AI calls across ALL
+                                Keep encrypted Docs 100% offline by blocking AI calls across ALL
                                 providers.
                               </p>
                             </div>
                           </div>
                           {renderToggleSwitch({
                             testId: 'settings-block-vault-ai-toggle',
-                            label: 'Block AI on Vault Locked Notebooks',
+                            label: 'Block AI on Vault-Locked Docs',
                             checked: blockAiOnVaultLocked,
                             onToggle: () => setBlockAiOnVaultLocked(!blockAiOnVaultLocked),
                           })}
@@ -1881,16 +2304,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   );
                 })()}
 
-              {/* Tab 4: Privacy & Vault */}
+              {/* Tab 4: Docs Vault */}
               {activeTab === 'vault' && (
                 <div data-testid="settings-vault-section" className="space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-[var(--navy-900)]">
-                        Privacy &amp; Vault Lock
+                        Docs Vault Lock
                       </h3>
                       <p className="text-xs text-[var(--navy-600)]">
-                        Protect private notebooks at rest with AES-GCM-256 and a Recovery Key.
+                        Protect private Docs at rest with AES-GCM-256 and a Recovery Key.
                       </p>
                     </div>
                     <span
@@ -1909,8 +2332,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {!vaultConfigured ? (
                     <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-4">
                       <p className="text-xs leading-relaxed text-[var(--navy-600)]">
-                        Encrypt individual notebooks locally using Web Crypto AES-GCM-256 and an
-                        offline Recovery Key. Your password never leaves this device.
+                        Encrypt individual Docs locally using Web Crypto AES-GCM-256 and an offline
+                        Recovery Key. Your password never leaves this device. (Docs-only feature)
                       </p>
                       <button
                         type="button"
@@ -1967,7 +2390,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="folio-press folio-badge-warning inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold hover:opacity-90"
                         >
                           <Lock className="h-3.5 w-3.5" />
-                          Lock All Notebooks Now
+                          Lock All Docs Now
                         </button>
                       </div>
 

@@ -151,12 +151,12 @@ export const VaultSetupModal: React.FC<VaultSetupModalProps> = ({
             </div>
             <div>
               <h2 id="vault-setup-title" className="text-base font-bold text-[var(--navy-900)]">
-                Set Up Vault Password
+                Set Up Docs Vault Password
               </h2>
               <p className="text-xs text-[var(--navy-600)]">
                 {notebookToLock
-                  ? `Encrypt & lock "${notebookToLock.title}" locally with AES-GCM-256`
-                  : 'Create your local encryption password & offline Recovery Key'}
+                  ? `Encrypt & lock Doc "${notebookToLock.title}" locally with AES-GCM-256`
+                  : 'Create your local Docs encryption password & offline Recovery Key'}
               </p>
             </div>
           </div>
@@ -253,7 +253,7 @@ export const VaultSetupModal: React.FC<VaultSetupModalProps> = ({
                 <p className="font-semibold">Save Your Offline Recovery Key</p>
                 <p className="mt-0.5 opacity-90">
                   There is no cloud backup. If you forget your password, this Recovery Key is the
-                  only way to decrypt your locked notebooks.
+                  only way to decrypt your locked Docs.
                 </p>
               </div>
             </div>
@@ -333,7 +333,7 @@ export const VaultSetupModal: React.FC<VaultSetupModalProps> = ({
               {submitting
                 ? 'Encrypting...'
                 : notebookToLock
-                  ? 'Activate & Lock Notebook'
+                  ? 'Activate & Lock Doc'
                   : 'Activate Vault Lock'}
             </button>
           </div>

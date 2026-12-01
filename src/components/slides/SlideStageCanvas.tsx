@@ -11,6 +11,7 @@ import { expandSlideSelectionWithGroups } from '../../slides/slideAlignment';
 import { useAppStore } from '../../store/useAppStore';
 import type { SlideBackground, SlideData, SlideElement, Stroke, StrokePoint } from '../../types/notes';
 import { createId } from '../../utils/id';
+import { isSupportedImageFile } from '../../utils/imageImport';
 import { getCssFallbackZoomFactor } from '../../utils/uiZoom';
 import { SlideContextMenu, type SlideContextMenuState } from './SlideContextMenu';
 import { SlideElementNode } from './SlideElementNode';
@@ -43,6 +44,7 @@ interface SlideStageCanvasProps {
   onToggleLock?: () => void;
   onAddTextBox?: () => void;
   onSelectAll?: () => void;
+  onDropImageFiles?: (files: File[]) => void;
 }
 
 export function resolveSlideBgStyle(bg: SlideBackground): React.CSSProperties {
@@ -87,6 +89,7 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
   onToggleLock,
   onAddTextBox,
   onSelectAll,
+  onDropImageFiles,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [stageScale, setStageScale] = useState(0.5);
@@ -95,6 +98,7 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
   const [liveAngle, setLiveAngle] = useState<number | null>(null);
   const [activePoints, setActivePoints] = useState<StrokePoint[] | null>(null);
   const [contextMenu, setContextMenu] = useState<SlideContextMenuState | null>(null);
+  const [isDragOverFile, setIsDragOverFile] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const effectiveScale = stageScale * userZoom;
@@ -294,17 +298,35 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
       let nextW = orig.w;
       let nextH = orig.h;
 
-      if (handle.includes('e')) nextW = Math.max(24, orig.w + dx);
-      if (handle.includes('s')) nextH = Math.max(12, orig.h + dy);
-      if (handle.includes('w')) {
-        const wDelta = Math.min(dx, orig.w - 24);
-        nextX = orig.x + wDelta;
-        nextW = orig.w - wDelta;
-      }
-      if (handle.includes('n')) {
-        const hDelta = Math.min(dy, orig.h - 12);
-        nextY = orig.y + hDelta;
-        nextH = orig.h - hDelta;
+      const isCornerHandle =
+        handle === 'nw' || handle === 'ne' || handle === 'se' || handle === 'sw';
+      if (el.kind === 'image' && isCornerHandle && !ev.shiftKey) {
+        const aspect = orig.w / Math.max(1, orig.h);
+        const signedDx = handle.includes('e') ? dx : -dx;
+        const signedDy = handle.includes('s') ? dy : -dy;
+        const scaleFromW = (orig.w + signedDx) / Math.max(1, orig.w);
+        const scaleFromH = (orig.h + signedDy) / Math.max(1, orig.h);
+        const rawScale =
+          Math.abs(signedDx) >= Math.abs(signedDy * aspect) ? scaleFromW : scaleFromH;
+        const minScale = Math.max(24 / Math.max(1, orig.w), 12 / Math.max(1, orig.h));
+        const clampedScale = Math.max(minScale, rawScale);
+        nextW = orig.w * clampedScale;
+        nextH = nextW / Math.max(0.01, aspect);
+        if (handle.includes('w')) nextX = orig.x + orig.w - nextW;
+        if (handle.includes('n')) nextY = orig.y + orig.h - nextH;
+      } else {
+        if (handle.includes('e')) nextW = Math.max(24, orig.w + dx);
+        if (handle.includes('s')) nextH = Math.max(12, orig.h + dy);
+        if (handle.includes('w')) {
+          const wDelta = Math.min(dx, orig.w - 24);
+          nextX = orig.x + wDelta;
+          nextW = orig.w - wDelta;
+        }
+        if (handle.includes('n')) {
+          const hDelta = Math.min(dy, orig.h - 12);
+          nextY = orig.y + hDelta;
+          nextH = orig.h - hDelta;
+        }
       }
 
       latestData = {
@@ -496,9 +518,37 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
         e.preventDefault();
         setContextMenu({ clientX: e.clientX, clientY: e.clientY, target: 'canvas' });
       }}
+      onDragOver={(e) => {
+        if (!onDropImageFiles) return;
+        const types = Array.from(e.dataTransfer?.types ?? []);
+        if (types.includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isDragOverFile) setIsDragOverFile(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (
+          e.currentTarget &&
+          e.relatedTarget instanceof Node &&
+          e.currentTarget.contains(e.relatedTarget)
+        ) {
+          return;
+        }
+        setIsDragOverFile(false);
+      }}
+      onDrop={(e) => {
+        setIsDragOverFile(false);
+        if (!onDropImageFiles) return;
+        const files = Array.from(e.dataTransfer?.files ?? []).filter(isSupportedImageFile);
+        if (files.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onDropImageFiles(files);
+      }}
       className={`folio-slides-stage relative flex min-h-0 flex-1 items-center justify-center p-5 ${
         userZoom > 1 ? 'overflow-auto' : 'overflow-hidden'
-      }`}
+      } ${isDragOverFile ? 'ring-2 ring-inset ring-[var(--crimson-500)]' : ''}`}
     >
       <div
         style={{

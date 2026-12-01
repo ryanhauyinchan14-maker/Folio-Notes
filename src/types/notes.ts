@@ -96,6 +96,7 @@ export interface Stroke {
   layerId?: string;
   brushId?: BrushPresetId;
   groupId?: string;
+  fillGroupId?: string;
   locked?: boolean;
   createdAt: number;
 }
@@ -279,7 +280,11 @@ export interface PageImage {
   flipX: boolean;
   flipY: boolean;
   zIndex: number;
+  isFill?: boolean;
+  fillColor?: string;
+  layerId?: string;
   groupId?: string;
+  fillGroupId?: string;
   locked?: boolean;
   createdAt: number;
   updatedAt: number;

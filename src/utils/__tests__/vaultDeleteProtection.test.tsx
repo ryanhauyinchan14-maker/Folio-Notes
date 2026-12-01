@@ -72,6 +72,7 @@ describe('Vault Delete Protection (Notebooks, Nested Folders & Unlock Modal)', (
 
     const lockedNb = await useAppStore.getState().createNotebook({
       title: 'Secret Diary',
+      mode: 'notes',
       folderId: null,
       cover: COVER_PRESETS[1].cover,
       paper: { ...DEFAULT_PAPER_CONFIG },
@@ -88,6 +89,7 @@ describe('Vault Delete Protection (Notebooks, Nested Folders & Unlock Modal)', (
 
     const nestedLockedNb = await useAppStore.getState().createNotebook({
       title: 'Deep Vault',
+      mode: 'notes',
       folderId: childFolder.id,
       cover: COVER_PRESETS[2].cover,
       paper: { ...DEFAULT_PAPER_CONFIG },
@@ -141,6 +143,7 @@ describe('Vault Delete Protection (Notebooks, Nested Folders & Unlock Modal)', (
   it('removes the unauthenticated delete bypass from UnlockNotebookModal and requires password verification in HomeShelf delete flows', async () => {
     const lockedNb = await useAppStore.getState().createNotebook({
       title: 'Top Secret Book',
+      mode: 'notes',
       folderId: null,
       cover: COVER_PRESETS[0].cover,
       paper: { ...DEFAULT_PAPER_CONFIG },
@@ -149,6 +152,7 @@ describe('Vault Delete Protection (Notebooks, Nested Folders & Unlock Modal)', (
     const protectedFolder = await repository.createFolder('Locked Folder', null, '#072D59');
     const folderLockedNb = await useAppStore.getState().createNotebook({
       title: 'Inside Folder Vault',
+      mode: 'notes',
       folderId: protectedFolder.id,
       cover: COVER_PRESETS[1].cover,
       paper: { ...DEFAULT_PAPER_CONFIG },
@@ -159,7 +163,7 @@ describe('Vault Delete Protection (Notebooks, Nested Folders & Unlock Modal)', (
     await useAppStore.getState().setupVaultAndMaybeLockNotebook('master-pass-99', rk, lockedNb.id);
     await useAppStore.getState().lockNotebookWithPassword(folderLockedNb.id, 'master-pass-99');
 
-    // 1. UnlockNotebookModal in open mode must NOT expose unauthenticated "Delete Locked Notebook"
+    // 1. UnlockNotebookModal in open mode must NOT expose unauthenticated "Delete Locked Doc" / "Delete Locked Notebook"
     await act(async () => {
       root.render(
         <UnlockNotebookModal
@@ -171,6 +175,7 @@ describe('Vault Delete Protection (Notebooks, Nested Folders & Unlock Modal)', (
       );
     });
     expect(container.textContent).not.toContain('Delete Locked Notebook');
+    expect(container.textContent).not.toContain('Delete Locked Doc');
 
     // 2. HomeShelf Unlock & Delete flow for locked notebook
     await act(async () => {

@@ -13,7 +13,7 @@ import {
   isGlobalShortcutSafeInInputs,
   matchesShortcutEvent,
 } from './utils/shortcuts';
-import { applyInterfaceFontToRuntime } from './utils/uiFonts';
+import { applyWorkspaceFontsToRuntime } from './utils/uiFonts';
 import {
   applyUiScaleToRuntime,
   DEFAULT_UI_SCALE,
@@ -29,8 +29,7 @@ export const App: React.FC = () => {
   const activeNotebook = useAppStore((s) => s.activeNotebook);
   const splitPane = useAppStore((s) => s.splitPane);
   const uiSoundsEnabled = useAppStore((s) => s.uiSoundsEnabled);
-  const interfaceFontId = useAppStore((s) => s.interfaceFontId);
-  const interfaceCustomFont = useAppStore((s) => s.interfaceCustomFont);
+  const areaFonts = useAppStore((s) => s.areaFonts);
   const uiScale = useAppStore((s) => s.uiScale);
   const setUiScale = useAppStore((s) => s.setUiScale);
 
@@ -63,8 +62,8 @@ export const App: React.FC = () => {
   }, [uiScale]);
 
   useEffect(() => {
-    void applyInterfaceFontToRuntime(interfaceFontId, interfaceCustomFont);
-  }, [interfaceFontId, interfaceCustomFont]);
+    void applyWorkspaceFontsToRuntime(areaFonts);
+  }, [areaFonts]);
 
   useEffect(() => {
     return () => {

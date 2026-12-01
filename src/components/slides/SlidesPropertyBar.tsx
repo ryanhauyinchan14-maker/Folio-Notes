@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -31,6 +31,12 @@ import {
   Ungroup,
   Unlock,
 } from 'lucide-react';
+import {
+  COMMON_SYSTEM_FONT_NAMES,
+  ensureCuratedPreviewFontsLoaded,
+  INTERFACE_FONT_PRESETS,
+} from '../../utils/uiFonts';
+import { FontSelectDropdown, type FontSelectOption } from '../common/FontSelectDropdown';
 import type { SlideAlignAxis } from '../../slides/slideAlignment';
 import type {
   SlideAnimationKind,
@@ -66,6 +72,16 @@ const SLIDE_FONTS = [
   'JetBrains Mono, monospace',
 ];
 
+const SLIDE_SYSTEM_FONT_NAMES = [
+  'Arial',
+  'Times New Roman',
+  'Verdana',
+  'Trebuchet MS',
+  'Calibri',
+  'Consolas',
+  'Courier New',
+].filter((n) => COMMON_SYSTEM_FONT_NAMES.includes(n));
+
 export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
   selectedElement,
   selectedCount,
@@ -85,6 +101,51 @@ export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
   onSaveSelectedToLibrary,
   savedFeedback = false,
 }) => {
+  const currentSlideFont =
+    selectedElement?.kind === 'text' ? selectedElement.fontFamily : '';
+
+  const slideFontOptions = useMemo<FontSelectOption[]>(() => {
+    const seenNames = new Set<string>();
+    const opts: FontSelectOption[] = [];
+
+    const pushOpt = (value: string, label: string, fontFamily: string, group?: string) => {
+      const key = label.trim().toLowerCase();
+      if (!key || seenNames.has(key)) return;
+      seenNames.add(key);
+      opts.push({ value, label, fontFamily, group });
+    };
+
+    for (const f of SLIDE_FONTS) {
+      const cleanLabel = f.split(',')[0].replace(/["']/g, '').trim();
+      pushOpt(f, cleanLabel, f, 'Slide Fonts');
+    }
+    for (const preset of INTERFACE_FONT_PRESETS) {
+      if (preset.id === 'folio-default' || preset.id === 'system-ui') continue;
+      pushOpt(preset.sansStack, preset.name, preset.previewStack, 'Curated Fonts');
+    }
+    for (const sysName of SLIDE_SYSTEM_FONT_NAMES) {
+      const tail =
+        sysName === 'Times New Roman'
+          ? 'serif'
+          : sysName === 'Consolas' || sysName === 'Courier New'
+            ? 'monospace'
+            : 'sans-serif';
+      const stack = `"${sysName}", ${tail}`;
+      pushOpt(stack, sysName, stack, 'System Fonts');
+    }
+
+    if (currentSlideFont && !opts.some((o) => o.value === currentSlideFont)) {
+      const label = currentSlideFont.split(',')[0].replace(/["']/g, '').trim() || currentSlideFont;
+      opts.unshift({
+        value: currentSlideFont,
+        label,
+        fontFamily: currentSlideFont,
+      });
+    }
+
+    return opts;
+  }, [currentSlideFont]);
+
   if (!selectedElement && selectedCount === 0) {
     return null;
   }
@@ -127,18 +188,16 @@ export const SlidesPropertyBar: React.FC<SlidesPropertyBarProps> = ({
         <>
           {selectedElement.kind === 'text' && (
             <>
-              <select
-                aria-label="Text font family"
+              <FontSelectDropdown
+                testId="slides-font-select"
+                ariaLabel="Text font family"
                 value={selectedElement.fontFamily}
-                onChange={(e) => onUpdateElement({ fontFamily: e.target.value })}
-                className="folio-input h-7 max-w-[140px] rounded-lg px-2 text-xs font-semibold"
-              >
-                {SLIDE_FONTS.map((f) => (
-                  <option key={f} value={f}>
-                    {f.split(',')[0]}
-                  </option>
-                ))}
-              </select>
+                options={slideFontOptions}
+                searchable
+                onOpen={ensureCuratedPreviewFontsLoaded}
+                onChange={(val) => onUpdateElement({ fontFamily: val })}
+                triggerClassName="folio-input h-7 max-w-[155px] rounded-lg px-2 text-xs font-semibold"
+              />
               <input
                 type="number"
                 aria-label="Font size"

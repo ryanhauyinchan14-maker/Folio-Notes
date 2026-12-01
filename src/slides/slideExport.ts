@@ -279,6 +279,8 @@ export async function renderSlideToCanvas(
       : null;
 
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.scale(scale, scale);
   drawBackground(ctx, slide?.background ?? { kind: 'solid', color: '#FFFFFF' }, w, h, bgImg);
 
@@ -306,7 +308,8 @@ export async function renderSlideToCanvas(
     } else if (el.kind === 'chart') {
       drawChartElement(ctx, el);
     } else if (el.kind === 'image') {
-      const htmlImg = await loadHtmlImage((el as SlideImageElement).dataUrl);
+      const imgEl = el as SlideImageElement;
+      const htmlImg = await loadHtmlImage(imgEl.dataUrl);
       if (htmlImg) {
         drawRoundedPath(ctx, 0, 0, el.width, el.height, el.borderRadius);
         ctx.clip();
@@ -315,7 +318,34 @@ export async function renderSlideToCanvas(
           ctx.scale(el.flipX ? -1 : 1, el.flipY ? -1 : 1);
           ctx.translate(-el.width / 2, -el.height / 2);
         }
-        ctx.drawImage(htmlImg, 0, 0, el.width, el.height);
+        const natW = Math.max(1, htmlImg.naturalWidth || imgEl.naturalWidth || el.width);
+        const natH = Math.max(1, htmlImg.naturalHeight || imgEl.naturalHeight || el.height);
+        const fitMode = imgEl.objectFit ?? 'contain';
+        if (fitMode === 'cover') {
+          const boxAspect = el.width / Math.max(1, el.height);
+          const imgAspect = natW / natH;
+          let sx = 0;
+          let sy = 0;
+          let sw = natW;
+          let sh = natH;
+          if (imgAspect > boxAspect) {
+            sw = natH * boxAspect;
+            sx = (natW - sw) / 2;
+          } else {
+            sh = natW / Math.max(0.01, boxAspect);
+            sy = (natH - sh) / 2;
+          }
+          ctx.drawImage(htmlImg, sx, sy, sw, sh, 0, 0, el.width, el.height);
+        } else if (fitMode === 'contain') {
+          const fitScale = Math.min(el.width / natW, el.height / natH);
+          const drawW = natW * fitScale;
+          const drawH = natH * fitScale;
+          const drawX = (el.width - drawW) / 2;
+          const drawY = (el.height - drawH) / 2;
+          ctx.drawImage(htmlImg, drawX, drawY, drawW, drawH);
+        } else {
+          ctx.drawImage(htmlImg, 0, 0, el.width, el.height);
+        }
       }
     }
     ctx.restore();

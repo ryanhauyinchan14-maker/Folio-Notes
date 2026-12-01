@@ -265,22 +265,23 @@ export function renderWhiteboardBackground(
   visibleWorld: BoundingBox,
   zoom: number,
 ): void {
-  const safeZoom = Math.max(0.02, zoom || 1);
+  const safeZoom = Math.max(0.005, zoom || 1);
   const baseSpacing = Math.max(12, Math.min(96, paper.spacing || 32));
-  const step =
-    safeZoom < 0.1
-      ? baseSpacing * 8
-      : safeZoom < 0.25
-        ? baseSpacing * 4
-        : safeZoom < 0.5
-          ? baseSpacing * 2
-          : baseSpacing;
-  const colors = resolvePaperLineColors(paper);
-
   const minX = visibleWorld.minX;
   const minY = visibleWorld.minY;
   const width = Math.max(1, visibleWorld.maxX - visibleWorld.minX);
   const height = Math.max(1, visibleWorld.maxY - visibleWorld.minY);
+
+  const minScreenSpacing = 22;
+  let step = baseSpacing;
+  while (step * safeZoom < minScreenSpacing && step < baseSpacing * 8192) {
+    step *= 2;
+  }
+  const maxWorldSpan = Math.max(width, height);
+  while (maxWorldSpan / step > 180) {
+    step *= 2;
+  }
+  const colors = resolvePaperLineColors(paper);
 
   ctx.save();
   ctx.fillStyle = paper.paperColor || '#FFFFFF';
@@ -291,14 +292,27 @@ export function renderWhiteboardBackground(
   const startY = Math.floor(minY / step) * step;
   const endY = Math.ceil(visibleWorld.maxY / step) * step;
 
+  if (safeZoom < 0.08) {
+    ctx.globalAlpha = 0.55;
+  }
+
   if (paper.pattern === 'dotted') {
     const radius = Math.max(1.1, Math.min(2.2, baseSpacing * 0.045)) / safeZoom;
     ctx.fillStyle = colors.dotColor;
     ctx.beginPath();
-    for (let x = startX; x <= endX; x += step) {
-      for (let y = startY; y <= endY; y += step) {
-        ctx.moveTo(x + radius, y);
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
+    if (safeZoom < 0.5) {
+      const size = radius * 2;
+      for (let x = startX; x <= endX; x += step) {
+        for (let y = startY; y <= endY; y += step) {
+          ctx.rect(x - radius, y - radius, size, size);
+        }
+      }
+    } else {
+      for (let x = startX; x <= endX; x += step) {
+        for (let y = startY; y <= endY; y += step) {
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+        }
       }
     }
     ctx.fill();

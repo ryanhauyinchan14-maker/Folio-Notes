@@ -31,7 +31,7 @@ function makeSampleImage(overrides: Partial<PageImage> = {}): PageImage {
 }
 
 describe('Image geometry, fitting, proportional scaling, and non-destructive cropping', () => {
-  it('auto-fits inserted photos within 50% width / 60% height preserving aspect ratio', () => {
+  it('auto-fits large inserted photos within 85% width / 72% height while preserving exact aspect ratio', () => {
     const placed = buildPlacedPageImage({
       dataUrl: 'data:image/png;base64,wide',
       naturalWidth: 1600,
@@ -42,11 +42,67 @@ describe('Image geometry, fitting, proportional scaling, and non-destructive cro
       zIndex: 1,
     });
 
-    expect(placed.width).toBeCloseTo(408, 2); // 50% of 816
-    expect(placed.height).toBeCloseTo(204, 2); // exact 2:1 aspect
+    expect(placed.width).toBeCloseTo(693.6, 2); // 85% of 816
+    expect(placed.height).toBeCloseTo(346.8, 2); // exact 2:1 aspect
     expect(placed.x + placed.width / 2).toBeCloseTo(408, 1);
     expect(placed.y + placed.height / 2).toBeCloseTo(528, 1);
     expect(placed.crop).toEqual({ x: 0, y: 0, width: 1, height: 1 });
+  });
+
+  it('never stretches or compresses wide banners, tall strips, or small pasted screenshots on bounded pages', () => {
+    const paper = { width: 816, height: 1056 };
+
+    // Wide short toolbar screenshot (1000x64) previously got clamped to height=40 (doubled vertically!)
+    const wideBanner = buildPlacedPageImage({
+      dataUrl: 'data:image/png;base64,banner',
+      naturalWidth: 1000,
+      naturalHeight: 64,
+      paper,
+      centerX: 408,
+      centerY: 528,
+      zIndex: 1,
+    });
+    expect(wideBanner.width / wideBanner.height).toBeCloseTo(1000 / 64, 2);
+    expect(wideBanner.height).toBeLessThan(45);
+    expect(wideBanner.height).toBeCloseTo(44.39, 1);
+
+    // Very thin horizontal strip (1600x32) stays exact 50:1 aspect ratio instead of stretching to height=40
+    const thinStrip = buildPlacedPageImage({
+      dataUrl: 'data:image/png;base64,strip',
+      naturalWidth: 1600,
+      naturalHeight: 32,
+      paper,
+      centerX: 408,
+      centerY: 528,
+      zIndex: 2,
+    });
+    expect(thinStrip.width / thinStrip.height).toBeCloseTo(1600 / 32, 1);
+    expect(thinStrip.height).toBeCloseTo(13.87, 1);
+
+    // Tall narrow strip (32x1600) stays exact 1:50 aspect ratio
+    const tallStrip = buildPlacedPageImage({
+      dataUrl: 'data:image/png;base64,tall',
+      naturalWidth: 32,
+      naturalHeight: 1600,
+      paper,
+      centerX: 408,
+      centerY: 528,
+      zIndex: 3,
+    });
+    expect(tallStrip.height / tallStrip.width).toBeCloseTo(1600 / 32, 1);
+
+    // Small screenshot smaller than bounded fit box stays 1:1 native pixel size
+    const tiny = buildPlacedPageImage({
+      dataUrl: 'data:image/png;base64,tiny',
+      naturalWidth: 24,
+      naturalHeight: 12,
+      paper,
+      centerX: 408,
+      centerY: 528,
+      zIndex: 4,
+    });
+    expect(tiny.width).toBe(24);
+    expect(tiny.height).toBe(12);
   });
 
   it('proportionally scales from all 4 corners while anchoring the opposite corner', () => {

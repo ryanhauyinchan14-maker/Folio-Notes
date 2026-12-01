@@ -57,6 +57,7 @@ import {
   type SlideLayoutId,
 } from '../../slides/slideLayouts';
 import type { SlideBackground, SlideChartKind, SlideData, SlideElement, SlideShapeKind } from '../../types/notes';
+import { ensureCuratedPreviewFontsLoaded } from '../../utils/uiFonts';
 import { GraphicElementSvg } from './SlideElementNode';
 import { SlideElementsThumbnail, SlideMiniPreview } from './SlideMiniPreview';
 
@@ -251,6 +252,12 @@ export const SlidesLeftRail: React.FC<SlidesLeftRailProps> = ({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [customBgHex, setCustomBgHex] = useState('#FFFFFF');
   const [designSubTab, setDesignSubTab] = useState<DesignSubTab>('templates');
+
+  useEffect(() => {
+    if (designSubTab === 'styles') {
+      ensureCuratedPreviewFontsLoaded();
+    }
+  }, [designSubTab]);
   const [templateQuery, setTemplateQuery] = useState('');
   const [templateCategory, setTemplateCategory] = useState<'all' | PresentationTemplateCategory>('all');
   const [expandedDeckId, setExpandedDeckId] = useState<string | null>(null);
@@ -691,8 +698,13 @@ export const SlidesLeftRail: React.FC<SlidesLeftRailProps> = ({
                             {deck.palette.name}
                           </div>
                           <div className="truncate text-[9px] text-[var(--navy-600)]">
-                            {deck.palette.displayFont.split(',')[0]} +{' '}
-                            {deck.palette.bodyFont.split(',')[0]}
+                            <span style={{ fontFamily: deck.palette.displayFont }}>
+                              {deck.palette.displayFont.split(',')[0]}
+                            </span>{' '}
+                            +{' '}
+                            <span style={{ fontFamily: deck.palette.bodyFont }}>
+                              {deck.palette.bodyFont.split(',')[0]}
+                            </span>
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">

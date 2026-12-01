@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 import {
+  clearFillAlphaMaskCache,
+  flipFillImage,
+  recolorFillImage,
+  rotateFillImage90,
+  scaleFillImage,
+} from '../canvas/fillImageUtils';
+import {
   clearImageElementCache,
+  getImageBounds,
 } from '../canvas/imageRenderer';
 import { getBrushPreset } from '../canvas/brushEngine';
 import { type ColorPalettePreset, DEFAULT_COLOR_PALETTES, normalizeHex } from '../canvas/colorMath';
@@ -18,6 +26,7 @@ import {
   type ElementAlignment,
   expandSelectionWithGroups,
   getSelectionSummary,
+  mergeBounds,
   type PageElementSelection,
   remapGroupIdsForClones,
 } from '../canvas/selection';
@@ -89,6 +98,7 @@ import {
 } from '../utils/pdfEngine';
 import {
   type AiProviderId,
+  clampFillGrow,
   clearAiProviderKey,
   clearGeminiApiKey,
   type CtrlScrollBehavior,
@@ -123,10 +133,15 @@ import { playUiSound, setUiSoundEnabled } from '../utils/uiSound';
 import {
   DEFAULT_INTERFACE_FONT_ID,
   deriveFontDisplayNameFromFile,
+  FONT_AREA_ORDER,
+  type FontAreaId,
+  type FontRoleId,
   isSupportedFontFile,
   isValidInterfaceFontId,
   registerUploadedFontFace,
   sanitizeCustomFontName,
+  SPECIFIC_FONT_ROLES,
+  type WorkspaceAreaFontsMap,
 } from '../utils/uiFonts';
 import { applyUiScaleToRuntime, clampUiScale } from '../utils/uiZoom';
 import {
@@ -267,6 +282,53 @@ function schedulePageThumbnailUpdate(
   thumbnailTimers.set(pageId, timer);
 }
 
+function removeTargetedPageElements(
+  get: () => AppState,
+  set: (partial: Partial<AppState>) => void,
+  pageId: string,
+  targets: { strokeIds: string[]; textboxIds: string[]; imageIds: string[] },
+): number {
+  const { activeNotebook, pages } = get();
+  const targetPage = pages.find((p) => p.id === pageId);
+  if (!targetPage || !activeNotebook) return -1;
+
+  const strokeSet = new Set(targets.strokeIds);
+  const tbSet = new Set(targets.textboxIds);
+  const imgSet = new Set(targets.imageIds);
+
+  const prevStrokes = targetPage.strokes;
+  const prevTextboxes = targetPage.textboxes ?? [];
+  const prevImages = targetPage.images ?? [];
+  const nextStrokes = prevStrokes.filter((s) => !strokeSet.has(s.id) || s.locked);
+  const nextTextboxes = prevTextboxes.filter((tb) => !tbSet.has(tb.id) || tb.locked);
+  const nextImages = prevImages.filter((im) => !imgSet.has(im.id) || im.locked);
+
+  const removedCount =
+    (prevStrokes.length - nextStrokes.length) +
+    (prevTextboxes.length - nextTextboxes.length) +
+    (prevImages.length - nextImages.length);
+  if (removedCount === 0) return 0;
+
+  applyPageContentMutation(
+    get,
+    set,
+    pageId,
+    { strokes: prevStrokes, textboxes: prevTextboxes, images: prevImages },
+    { strokes: nextStrokes, textboxes: nextTextboxes, images: nextImages },
+    {
+      lassoSelection: null,
+      isDraggingLasso: false,
+      activeTextboxId: null,
+      selectedTextboxId: null,
+      selectedTextboxIds: [],
+      textboxSessionBaseline: null,
+      selectedImageIds: [],
+      croppingImageId: null,
+    },
+  );
+  return removedCount;
+}
+
 function persistPageContentChange(
   notebook: Notebook,
   pageId: string,
@@ -400,6 +462,7 @@ interface AppState {
   highlighterSwatches: string[];
   eraserMode: EraserMode;
   eraserSize: number;
+  fillGrow: number;
   holdToSnapEnabled: boolean;
   handwritingCorrectionEnabled: boolean;
   handwritingTidyToast: string | null;
@@ -416,10 +479,12 @@ interface AppState {
   darkPaperView: boolean;
   highContrastUi: boolean;
   uiSoundsEnabled: boolean;
+  scribbleToEraseEnabled: boolean;
   dockPosition: DockPosition;
   heroHeadline: string;
   interfaceFontId: string;
   interfaceCustomFont: string;
+  areaFonts: WorkspaceAreaFontsMap;
   uploadedFonts: UploadedInterfaceFontMeta[];
   defaultZoomMode: DefaultZoomMode;
   defaultTool: DefaultToolPreference;
@@ -495,6 +560,7 @@ interface AppState {
   updateNotebookTags: (id: string, tags: string[]) => Promise<void>;
   duplicateNotebook: (id: string) => Promise<void>;
   deleteNotebook: (id: string) => Promise<void>;
+  deleteNotebooks: (ids: string[]) => Promise<void>;
   refreshTrash: () => Promise<void>;
   restoreTrashedNotebook: (notebookId: string) => Promise<Notebook | null>;
   undoLastNotebookDelete: () => Promise<Notebook | null>;
@@ -523,6 +589,12 @@ interface AppState {
   deleteLockedNotebookWithPassword: (notebookId: string, password: string) => Promise<void>;
   deleteLockedNotebookWithRecoveryKey: (
     notebookId: string,
+    recoveryKey: string,
+    newPassword: string,
+  ) => Promise<void>;
+  deleteNotebooksWithPassword: (ids: string[], password: string) => Promise<void>;
+  deleteNotebooksWithRecoveryKey: (
+    ids: string[],
     recoveryKey: string,
     newPassword: string,
   ) => Promise<void>;
@@ -592,6 +664,7 @@ interface AppState {
   setActiveSize: (size: number) => void;
   setEraserMode: (mode: EraserMode) => void;
   setEraserSize: (size: number) => void;
+  setFillGrow: (grow: number) => void;
   setHoldToSnapEnabled: (enabled: boolean) => void;
   setHandwritingCorrectionEnabled: (enabled: boolean) => void;
   showEditorToast: (toast: EditorToast | null, durationMs?: number) => void;
@@ -605,11 +678,20 @@ interface AppState {
   setDarkPaperView: (enabled: boolean) => void;
   setHighContrastUi: (enabled: boolean) => void;
   setUiSoundsEnabled: (enabled: boolean) => void;
+  setScribbleToEraseEnabled: (enabled: boolean) => void;
   setDockPosition: (pos: DockPosition) => void;
   setHeroHeadline: (headline: string) => void;
   setInterfaceFont: (fontId: string, customFontName?: string) => void;
+  setAreaFont: (
+    area: FontAreaId,
+    fontId: string,
+    customFontName?: string,
+    role?: FontRoleId,
+  ) => void;
+  resetAreaFont: (area: FontAreaId, role?: FontRoleId) => void;
   importCustomInterfaceFont: (
     file: File,
+    target?: { area?: FontAreaId; role?: FontRoleId },
   ) => Promise<{ ok: boolean; fontId?: string; name?: string; error?: string }>;
   deleteCustomInterfaceFont: (id: string) => Promise<void>;
   setDefaultZoomMode: (mode: DefaultZoomMode) => void;
@@ -649,17 +731,42 @@ interface AppState {
     pageId: string,
     strokeIds: string[],
     kind: 'rotate90' | 'flipX' | 'flipY',
+    imageIds?: string[],
   ) => void;
   discardRecentPenStrokes: (pageId: string, strokeIds: string[]) => void;
-  commitEraseStrokes: (pageId: string, strokeIdsToDelete: string[]) => void;
-  commitPrecisionErase: (pageId: string, prevStrokes: Stroke[], nextStrokes: Stroke[]) => void;
+  commitEraseStrokes: (
+    pageId: string,
+    strokeIdsToDelete: string[],
+    imageIdsToDelete?: string[],
+  ) => void;
+  commitPrecisionErase: (
+    pageId: string,
+    prevStrokes: Stroke[],
+    nextStrokes: Stroke[],
+    prevImages?: PageImage[],
+    nextImages?: PageImage[],
+  ) => void;
   applyPaperToPage: (pageId: string, paper: PaperConfig) => Promise<void>;
   setLassoSelection: (selection: LassoSelection | null) => void;
   setIsDraggingLasso: (dragging: boolean) => void;
   commitLassoMove: (pageId: string, strokeIds: string[], dx: number, dy: number) => void;
-  updateLassoRecolorLive: (pageId: string, strokeIds: string[], color: string) => void;
-  commitStrokeHistorySnapshot: (pageId: string, prevStrokes: Stroke[]) => void;
-  commitLassoRecolor: (pageId: string, strokeIds: string[], color: string) => void;
+  updateLassoRecolorLive: (
+    pageId: string,
+    strokeIds: string[],
+    color: string,
+    imageIds?: string[],
+  ) => void;
+  commitStrokeHistorySnapshot: (
+    pageId: string,
+    prevStrokes: Stroke[],
+    prevImages?: PageImage[],
+  ) => void;
+  commitLassoRecolor: (
+    pageId: string,
+    strokeIds: string[],
+    color: string,
+    imageIds?: string[],
+  ) => void;
   commitLassoDelete: (pageId: string, strokeIds: string[]) => void;
   commitLassoDuplicate: (pageId: string, strokeIds: string[]) => void;
 
@@ -700,6 +807,11 @@ interface AppState {
   ) => void;
   deleteTextbox: (pageId: string, textboxId: string) => void;
   addPageImages: (pageId: string, newImages: PageImage[]) => void;
+  commitFillRegion: (
+    pageId: string,
+    fillImg: PageImage,
+    enclosingStrokeIds: string[],
+  ) => void;
   selectImage: (imageId: string | null) => void;
   setCroppingImageId: (imageId: string | null) => void;
   updateImageLive: (
@@ -778,8 +890,13 @@ interface AppState {
     strokeIds: string[],
     originBounds: BoundingBox,
     targetBounds: BoundingBox,
+    imageIds?: string[],
   ) => void;
   deleteElementsOffPage: (pageId: string, sel: PageElementSelection) => void;
+  commitScribbleErase: (
+    pageId: string,
+    targets: { strokeIds: string[]; textboxIds: string[]; imageIds: string[] },
+  ) => number;
   revertAltCloneSnapshot: (
     pageId: string,
     prev: { strokes?: Stroke[]; textboxes?: Textbox[]; images?: PageImage[] },
@@ -908,6 +1025,7 @@ function persistWorkspacePrefsSnapshot(state: AppState): void {
     heroHeadline: state.heroHeadline,
     interfaceFontId: state.interfaceFontId,
     interfaceCustomFont: state.interfaceCustomFont,
+    areaFonts: state.areaFonts,
     defaultZoomMode: state.defaultZoomMode,
     defaultTool: state.defaultTool,
     defaultPaperPattern: state.defaultPaperPattern,
@@ -917,6 +1035,8 @@ function persistWorkspacePrefsSnapshot(state: AppState): void {
     uiScale: state.uiScale,
     ctrlScrollBehavior: state.ctrlScrollBehavior,
     eraserMode: state.eraserMode,
+    fillGrow: state.fillGrow,
+    scribbleToEraseEnabled: state.scribbleToEraseEnabled,
     activeAiProvider: state.activeAiProvider,
     aiProviderModels: state.aiProviderModels,
     aiCustomBaseUrl: state.aiCustomBaseUrl,
@@ -1091,12 +1211,73 @@ async function finalizeDeletedNotebookState(
 ): Promise<void> {
   clearPdfDocumentCache();
   clearImageElementCache();
+  clearFillAlphaMaskCache();
   if (get().activeNotebook?.id === notebookId) {
     set(CLEARED_EDITOR_RUNTIME_STATE);
   } else if (clearMasterKey) {
     set({ unlockedMasterKey: null });
   }
   await get().refreshShelf();
+}
+
+async function runBatchNotebookDelete(
+  ids: string[],
+  authorizedMasterKey: CryptoKey | null,
+  clearMasterKey: boolean,
+  get: () => AppState,
+  set: (
+    partial: Partial<AppState> | ((state: AppState) => Partial<AppState>),
+  ) => void,
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids));
+  if (uniqueIds.length === 0) return;
+
+  if (!authorizedMasterKey) {
+    const targets = await Promise.all(uniqueIds.map((id) => db.notebooks.get(id)));
+    if (targets.some((nb) => Boolean(nb?.isLocked))) {
+      throw new Error('Vault password is required to delete locked Docs.');
+    }
+  }
+
+  const trashedRecords: TrashedNotebookRecord[] = [];
+  for (const id of uniqueIds) {
+    const record = await repository.deleteNotebook(id, authorizedMasterKey ?? undefined);
+    if (record) {
+      trashedRecords.push(record);
+    }
+  }
+
+  if (trashedRecords.length > 0) {
+    recordDeletedNotebooksForUndo(trashedRecords, get, set);
+    const trashedIds = new Set(trashedRecords.map((r) => r.id));
+    set((state) => ({
+      trashedNotebooks: [
+        ...trashedRecords,
+        ...state.trashedNotebooks.filter((t) => !trashedIds.has(t.id)),
+      ],
+    }));
+  }
+
+  clearPdfDocumentCache();
+  clearImageElementCache();
+  clearFillAlphaMaskCache();
+
+  const idSet = new Set(uniqueIds);
+  const { activeNotebook, splitPane } = get();
+  if (activeNotebook && idSet.has(activeNotebook.id)) {
+    set(CLEARED_EDITOR_RUNTIME_STATE);
+  } else if (splitPane && idSet.has(splitPane.notebook.id)) {
+    set({
+      splitPane: null,
+      activePaneSide: 'left',
+      ...(clearMasterKey ? { unlockedMasterKey: null } : {}),
+    });
+  } else if (clearMasterKey) {
+    set({ unlockedMasterKey: null });
+  }
+
+  await Promise.all([get().refreshShelf(), get().refreshTrash()]);
+  playUiSound('delete');
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -1143,6 +1324,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   highlighterSwatches: [...UNIFIED_INK_SWATCHES],
   eraserMode: initialPrefs.eraserMode,
   eraserSize: DEFAULT_ERASER_SIZE,
+  fillGrow: initialPrefs.fillGrow,
   holdToSnapEnabled: true,
   handwritingCorrectionEnabled: getHandwritingCorrectionEnabled(),
   handwritingTidyToast: null,
@@ -1158,10 +1340,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   darkPaperView: initialPrefs.darkPaperView,
   highContrastUi: initialPrefs.highContrastUi,
   uiSoundsEnabled: initialPrefs.uiSoundsEnabled,
+  scribbleToEraseEnabled: initialPrefs.scribbleToEraseEnabled,
   dockPosition: initialPrefs.dockPosition,
   heroHeadline: initialPrefs.heroHeadline,
   interfaceFontId: initialPrefs.interfaceFontId,
   interfaceCustomFont: initialPrefs.interfaceCustomFont,
+  areaFonts: initialPrefs.areaFonts,
   uploadedFonts: [],
   defaultZoomMode: initialPrefs.defaultZoomMode,
   defaultTool: initialPrefs.defaultTool,
@@ -1465,6 +1649,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     playUiSound('delete');
   },
 
+  deleteNotebooks: async (ids) => {
+    await runBatchNotebookDelete(ids, null, false, get, set);
+  },
+
   refreshTrash: async () => {
     const trashedNotebooks = await repository.getTrashedNotebooks();
     set({ trashedNotebooks });
@@ -1555,18 +1743,90 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshTrash();
   },
 
+  deleteNotebooksWithPassword: async (ids, password) => {
+    const masterKey = await unlockMasterKeyWithPassword(password, false);
+    await runBatchNotebookDelete(ids, masterKey, true, get, set);
+  },
+
+  deleteNotebooksWithRecoveryKey: async (ids, recoveryKey, newPassword) => {
+    const masterKey = await resetVaultPasswordWithRecoveryKey(recoveryKey, newPassword);
+    await runBatchNotebookDelete(ids, masterKey, true, get, set);
+  },
+
   setupVaultAndMaybeLockNotebook: async (password, recoveryKey, notebookIdToLock) => {
+    if (notebookIdToLock) {
+      const target = await db.notebooks.get(notebookIdToLock);
+      if (target && target.mode !== 'notes') {
+        throw new Error('Vault Lock is only available for Docs.');
+      }
+    }
     const { masterKey } = await initializeVault(password, recoveryKey);
     if (notebookIdToLock) {
       await repository.lockNotebook(notebookIdToLock, masterKey);
+      if (get().activeNotebook?.id === notebookIdToLock) {
+        if (typeof window !== 'undefined') {
+          for (const t of thumbnailTimers.values()) {
+            window.clearTimeout(t);
+          }
+          thumbnailTimers.clear();
+          if (tidyToastTimer !== null) {
+            window.clearTimeout(tidyToastTimer);
+            tidyToastTimer = null;
+          }
+        }
+        clearPdfDocumentCache();
+        clearImageElementCache();
+        clearFillAlphaMaskCache();
+        set({
+          ...CLEARED_EDITOR_RUNTIME_STATE,
+          handwritingTidyToast: null,
+        });
+        await get().refreshShelf();
+        return;
+      }
+      if (get().splitPane?.notebook.id === notebookIdToLock) {
+        set({ splitPane: null, activePaneSide: 'left', unlockedMasterKey: null });
+        await get().refreshShelf();
+        return;
+      }
     }
     set({ unlockedMasterKey: null });
     await get().refreshShelf();
   },
 
   lockNotebookWithPassword: async (notebookId, password) => {
+    const target = await db.notebooks.get(notebookId);
+    if (target && target.mode !== 'notes') {
+      throw new Error('Vault Lock is only available for Docs.');
+    }
     const masterKey = await unlockMasterKeyWithPassword(password, false);
     await repository.lockNotebook(notebookId, masterKey);
+    if (get().activeNotebook?.id === notebookId) {
+      if (typeof window !== 'undefined') {
+        for (const t of thumbnailTimers.values()) {
+          window.clearTimeout(t);
+        }
+        thumbnailTimers.clear();
+        if (tidyToastTimer !== null) {
+          window.clearTimeout(tidyToastTimer);
+          tidyToastTimer = null;
+        }
+      }
+      clearPdfDocumentCache();
+      clearImageElementCache();
+      clearFillAlphaMaskCache();
+      set({
+        ...CLEARED_EDITOR_RUNTIME_STATE,
+        handwritingTidyToast: null,
+      });
+      await get().refreshShelf();
+      return;
+    }
+    if (get().splitPane?.notebook.id === notebookId) {
+      set({ splitPane: null, activePaneSide: 'left', unlockedMasterKey: null });
+      await get().refreshShelf();
+      return;
+    }
     set({ unlockedMasterKey: null });
     await get().refreshShelf();
   },
@@ -1601,12 +1861,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   lockNow: async () => {
     clearPdfDocumentCache();
     clearImageElementCache();
+    clearFillAlphaMaskCache();
     await get().closeNotebook();
   },
 
   lockAllNotebooksNow: async () => {
     clearPdfDocumentCache();
     clearImageElementCache();
+    clearFillAlphaMaskCache();
     const { activeNotebook, splitPane } = get();
     if (activeNotebook?.isLocked) {
       await get().closeNotebook();
@@ -1695,6 +1957,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     clearPdfDocumentCache();
     clearImageElementCache();
+    clearFillAlphaMaskCache();
     set({
       ...CLEARED_EDITOR_RUNTIME_STATE,
       handwritingTidyToast: null,
@@ -2880,22 +3143,92 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setInterfaceFont: (fontId, customFontName) => {
+    get().setAreaFont('global', fontId, customFontName, 'all');
+  },
+
+  setAreaFont: (area, fontId, customFontName, role = 'all') => {
     const cleanCustom =
       customFontName !== undefined
         ? sanitizeCustomFontName(customFontName)
-        : get().interfaceCustomFont;
-    let nextId = isValidInterfaceFontId(fontId) ? fontId : DEFAULT_INTERFACE_FONT_ID;
-    if (nextId === 'custom' && !cleanCustom) {
-      nextId = DEFAULT_INTERFACE_FONT_ID;
-    }
-    set({
-      interfaceFontId: nextId,
-      interfaceCustomFont: nextId === 'custom' ? cleanCustom : customFontName !== undefined ? cleanCustom : get().interfaceCustomFont,
+        : area === 'global' && role === 'all'
+          ? get().interfaceCustomFont
+          : '';
+    const trimmedId = typeof fontId === 'string' ? fontId.trim() : '';
+
+    set((state) => {
+      const currentEntry = state.areaFonts[area];
+      let nextEntry = { ...currentEntry };
+
+      if (role === 'all') {
+        let nextId = trimmedId;
+        if (area === 'global') {
+          nextId = isValidInterfaceFontId(trimmedId) ? trimmedId : DEFAULT_INTERFACE_FONT_ID;
+          if (nextId === 'custom' && !cleanCustom) {
+            nextId = DEFAULT_INTERFACE_FONT_ID;
+          }
+          nextEntry = {
+            fontId: nextId,
+            customFont:
+              nextId === 'custom'
+                ? cleanCustom
+                : customFontName !== undefined
+                  ? cleanCustom
+                  : state.interfaceCustomFont,
+          };
+        } else {
+          if (nextId && !isValidInterfaceFontId(nextId)) {
+            nextId = '';
+          }
+          if (nextId === 'custom' && !cleanCustom) {
+            nextId = '';
+          }
+          nextEntry = {
+            fontId: nextId,
+            customFont: nextId === 'custom' || nextId.startsWith('uploaded:') ? cleanCustom : '',
+          };
+        }
+      } else {
+        let nextRoleId = trimmedId;
+        if (nextRoleId && !isValidInterfaceFontId(nextRoleId)) {
+          nextRoleId = '';
+        }
+        if (nextRoleId === 'custom' && !cleanCustom) {
+          nextRoleId = '';
+        }
+        if (!nextRoleId) {
+          delete nextEntry[role];
+        } else {
+          nextEntry[role] = {
+            fontId: nextRoleId,
+            customFont:
+              nextRoleId === 'custom' || nextRoleId.startsWith('uploaded:') ? cleanCustom : '',
+          };
+        }
+      }
+
+      const nextAreaFonts: WorkspaceAreaFontsMap = {
+        ...state.areaFonts,
+        [area]: nextEntry,
+      };
+      return {
+        areaFonts: nextAreaFonts,
+        interfaceFontId: nextAreaFonts.global.fontId || DEFAULT_INTERFACE_FONT_ID,
+        interfaceCustomFont: nextAreaFonts.global.customFont,
+      };
     });
     persistWorkspacePrefsSnapshot(get());
   },
 
-  importCustomInterfaceFont: async (file) => {
+  resetAreaFont: (area, role = 'all') => {
+    get().setAreaFont(
+      area,
+      area === 'global' && role === 'all' ? DEFAULT_INTERFACE_FONT_ID : '',
+      '',
+      role,
+    );
+  },
+
+  importCustomInterfaceFont: async (file, target) => {
     const check = isSupportedFontFile(file);
     if (!check.ok) {
       return { ok: false, error: check.error };
@@ -2920,10 +3253,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...state.uploadedFonts,
           { id, name, fileName: file.name, createdAt: record.createdAt },
         ],
-        interfaceFontId: fontId,
-        interfaceCustomFont: name,
       }));
-      persistWorkspacePrefsSnapshot(get());
+      const targetArea = target?.area ?? 'global';
+      const targetRole = target?.role ?? 'all';
+      get().setAreaFont(targetArea, fontId, name, targetRole);
       return { ok: true, fontId, name };
     } catch (err) {
       return {
@@ -2939,16 +3272,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {
       // Ignore deletion errors if missing
     }
+    const targetToken = `uploaded:${id}`;
     set((state) => {
-      const removingActive = state.interfaceFontId === `uploaded:${id}`;
+      const nextAreaFonts = { ...state.areaFonts };
+      for (const areaId of FONT_AREA_ORDER) {
+        const current = nextAreaFonts[areaId];
+        const nextEntry = { ...current };
+        if (nextEntry.fontId === targetToken) {
+          nextEntry.fontId = areaId === 'global' ? DEFAULT_INTERFACE_FONT_ID : '';
+          nextEntry.customFont = '';
+        }
+        for (const role of SPECIFIC_FONT_ROLES) {
+          if (nextEntry[role]?.fontId === targetToken) {
+            delete nextEntry[role];
+          }
+        }
+        nextAreaFonts[areaId] = nextEntry;
+      }
       return {
         uploadedFonts: state.uploadedFonts.filter((f) => f.id !== id),
-        ...(removingActive
-          ? {
-              interfaceFontId: DEFAULT_INTERFACE_FONT_ID,
-              interfaceCustomFont: '',
-            }
-          : {}),
+        areaFonts: nextAreaFonts,
+        interfaceFontId: nextAreaFonts.global.fontId || DEFAULT_INTERFACE_FONT_ID,
+        interfaceCustomFont: nextAreaFonts.global.customFont,
       };
     });
     persistWorkspacePrefsSnapshot(get());
@@ -2981,6 +3326,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setDefaultSlideSizePreset: (preset) => {
     set({ defaultSlideSizePreset: preset });
+    persistWorkspacePrefsSnapshot(get());
+  },
+
+  setScribbleToEraseEnabled: (enabled) => {
+    set({ scribbleToEraseEnabled: Boolean(enabled) });
+    persistWorkspacePrefsSnapshot(get());
+  },
+
+  setFillGrow: (grow) => {
+    set({ fillGrow: clampFillGrow(grow) });
     persistWorkspacePrefsSnapshot(get());
   },
 
@@ -3203,29 +3558,69 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
-  commitStrokeTransform: (pageId, strokeIds, kind) => {
+  commitStrokeTransform: (pageId, strokeIds, kind, imageIds = []) => {
     const { activeNotebook, pages, undoStack, unlockedMasterKey } = get();
     const targetPage = pages.find((p) => p.id === pageId);
-    if (!targetPage || !activeNotebook || strokeIds.length === 0) return;
+    if (!targetPage || !activeNotebook || (strokeIds.length === 0 && imageIds.length === 0)) {
+      return;
+    }
 
-    const idSet = new Set(strokeIds);
-    const unlockedSelected = targetPage.strokes.filter(
-      (s) => idSet.has(s.id) && !s.locked,
+    const strokeIdSet = new Set(strokeIds);
+    const imgIdSet = new Set(imageIds);
+    const unlockedSelectedStrokes = targetPage.strokes.filter(
+      (s) => strokeIdSet.has(s.id) && !s.locked,
     );
-    if (unlockedSelected.length === 0) return;
+    const unlockedFillImages = (targetPage.images ?? []).filter(
+      (im) => imgIdSet.has(im.id) && im.isFill && !im.locked,
+    );
+    if (unlockedSelectedStrokes.length === 0 && unlockedFillImages.length === 0) return;
 
-    const combined = getCombinedBounds(unlockedSelected);
+    const boundsList: BoundingBox[] = [];
+    const strokeBounds = getCombinedBounds(unlockedSelectedStrokes);
+    if (strokeBounds) boundsList.push(strokeBounds);
+    for (const im of unlockedFillImages) {
+      boundsList.push(getImageBounds(im));
+    }
+    const combined = mergeBounds(boundsList);
     if (!combined) return;
+
     const cx = (combined.minX + combined.maxX) / 2;
     const cy = (combined.minY + combined.maxY) / 2;
 
     const prevStrokes = targetPage.strokes;
+    const prevImages = targetPage.images ?? [];
     const nextStrokes = prevStrokes.map((s) => {
-      if (!idSet.has(s.id) || s.locked) return s;
+      if (!strokeIdSet.has(s.id) || s.locked) return s;
       if (kind === 'rotate90') return rotateStroke(s, Math.PI / 2, cx, cy);
       if (kind === 'flipX') return flipStroke(s, 'x', cx, cy);
       return flipStroke(s, 'y', cx, cy);
     });
+
+    if (unlockedFillImages.length > 0) {
+      const unlockedFillIdSet = new Set(unlockedFillImages.map((im) => im.id));
+      const nextImages = prevImages.map((im) => {
+        if (!unlockedFillIdSet.has(im.id)) return im;
+        if (kind === 'rotate90') return rotateFillImage90(im, cx, cy);
+        if (kind === 'flipX') return flipFillImage(im, 'x', cx, cy);
+        return flipFillImage(im, 'y', cx, cy);
+      });
+      applyPageContentMutation(
+        get,
+        set,
+        pageId,
+        {
+          strokes: prevStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: prevImages,
+        },
+        {
+          strokes: nextStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: nextImages,
+        },
+      );
+      return;
+    }
 
     const cmd: HistoryCommand = {
       type: 'strokes',
@@ -3248,7 +3643,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       targetPage.paper,
       nextStrokes,
       targetPage.textboxes ?? [],
-      targetPage.images ?? [],
+      prevImages,
       unlockedMasterKey,
       (status) => set({ saveStatus: status }),
     );
@@ -3301,16 +3696,44 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
-  commitEraseStrokes: (pageId, strokeIdsToDelete) => {
-    if (strokeIdsToDelete.length === 0) return;
+  commitEraseStrokes: (pageId, strokeIdsToDelete, imageIdsToDelete = []) => {
+    if (strokeIdsToDelete.length === 0 && imageIdsToDelete.length === 0) return;
     const { activeNotebook, pages, undoStack, unlockedMasterKey } = get();
     const targetPage = pages.find((p) => p.id === pageId);
     if (!targetPage || !activeNotebook) return;
 
-    const deleteSet = new Set(strokeIdsToDelete);
+    const deleteStrokeSet = new Set(strokeIdsToDelete);
+    const deleteImgSet = new Set(imageIdsToDelete);
     const prevStrokes = targetPage.strokes;
-    const nextStrokes = prevStrokes.filter((s) => !deleteSet.has(s.id) || s.locked);
-    if (nextStrokes.length === prevStrokes.length) return;
+    const prevImages = targetPage.images ?? [];
+    const nextStrokes = prevStrokes.filter((s) => !deleteStrokeSet.has(s.id) || s.locked);
+    const nextImages =
+      deleteImgSet.size > 0
+        ? prevImages.filter((im) => !deleteImgSet.has(im.id) || im.locked)
+        : prevImages;
+
+    const strokesChanged = nextStrokes.length !== prevStrokes.length;
+    const imagesChanged = nextImages.length !== prevImages.length;
+    if (!strokesChanged && !imagesChanged) return;
+
+    if (imagesChanged) {
+      applyPageContentMutation(
+        get,
+        set,
+        pageId,
+        {
+          strokes: prevStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: prevImages,
+        },
+        {
+          strokes: nextStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: nextImages,
+        },
+      );
+      return;
+    }
 
     const cmd: HistoryCommand = {
       type: 'strokes',
@@ -3335,20 +3758,45 @@ export const useAppStore = create<AppState>((set, get) => ({
       targetPage.paper,
       nextStrokes,
       targetPage.textboxes ?? [],
-      targetPage.images ?? [],
+      prevImages,
       unlockedMasterKey,
       (status) => set({ saveStatus: status }),
     );
   },
 
-  commitPrecisionErase: (pageId, prevStrokes, nextStrokes) => {
+  commitPrecisionErase: (pageId, prevStrokes, nextStrokes, prevImages, nextImages) => {
     const { activeNotebook, pages, undoStack, unlockedMasterKey } = get();
     const targetPage = pages.find((p) => p.id === pageId);
     if (!targetPage || !activeNotebook) return;
-    if (
+
+    const strokesUnchanged =
       prevStrokes.length === nextStrokes.length &&
-      prevStrokes.every((s, idx) => s === nextStrokes[idx])
-    ) {
+      prevStrokes.every((s, idx) => s === nextStrokes[idx]);
+    const imagesChanged =
+      Boolean(prevImages && nextImages) &&
+      (prevImages!.length !== nextImages!.length ||
+        prevImages!.some((im, idx) => im !== nextImages![idx]));
+
+    if (strokesUnchanged && !imagesChanged) {
+      return;
+    }
+
+    if (imagesChanged && prevImages && nextImages) {
+      applyPageContentMutation(
+        get,
+        set,
+        pageId,
+        {
+          strokes: prevStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: prevImages,
+        },
+        {
+          strokes: nextStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: nextImages,
+        },
+      );
       return;
     }
 
@@ -3475,37 +3923,60 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
-  updateLassoRecolorLive: (pageId, strokeIds, color) => {
+  updateLassoRecolorLive: (pageId, strokeIds, color, imageIds = []) => {
     const { pages } = get();
     const targetPage = pages.find((p) => p.id === pageId);
     if (!targetPage) return;
 
-    const idSet = new Set(strokeIds);
-    let changed = false;
+    const strokeIdSet = new Set(strokeIds);
+    const imgIdSet = new Set(imageIds);
+    let changedStrokes = false;
     const nextStrokes = targetPage.strokes.map((s) => {
-      if (idSet.has(s.id) && !s.locked && s.color !== color) {
-        changed = true;
+      if (strokeIdSet.has(s.id) && !s.locked && s.color !== color) {
+        changedStrokes = true;
         return { ...s, color };
       }
       return s;
     });
-    if (!changed) return;
+
+    let changedImages = false;
+    const prevImages = targetPage.images ?? [];
+    const nextImages =
+      imgIdSet.size > 0
+        ? prevImages.map((im) => {
+            if (imgIdSet.has(im.id) && im.isFill && !im.locked && im.fillColor !== color) {
+              changedImages = true;
+              return recolorFillImage(im, color);
+            }
+            return im;
+          })
+        : prevImages;
+
+    if (!changedStrokes && !changedImages) return;
 
     const now = Date.now();
     set({
       pages: pages.map((p) =>
-        p.id === pageId ? { ...p, strokes: nextStrokes, updatedAt: now } : p,
+        p.id === pageId
+          ? {
+              ...p,
+              strokes: nextStrokes,
+              images: nextImages,
+              updatedAt: now,
+            }
+          : p,
       ),
     });
   },
 
-  commitStrokeHistorySnapshot: (pageId, prevStrokes) => {
+  commitStrokeHistorySnapshot: (pageId, prevStrokes, prevImages) => {
     const { activeNotebook, pages, undoStack, unlockedMasterKey } = get();
     const targetPage = pages.find((p) => p.id === pageId);
     if (!targetPage || !activeNotebook) return;
 
     const nextStrokes = targetPage.strokes;
-    const unchanged =
+    const nextImages = targetPage.images ?? [];
+    const strokesUnchanged =
       prevStrokes.length === nextStrokes.length &&
       prevStrokes.every((prev, idx) => {
         const next = nextStrokes[idx];
@@ -3518,7 +3989,31 @@ export const useAppStore = create<AppState>((set, get) => ({
             prev.points === next.points)
         );
       });
-    if (unchanged) return;
+    const imagesChanged =
+      Boolean(prevImages) &&
+      (prevImages!.length !== nextImages.length ||
+        prevImages!.some((prev, idx) => prev !== nextImages[idx]));
+
+    if (strokesUnchanged && !imagesChanged) return;
+
+    if (imagesChanged && prevImages) {
+      applyPageContentMutation(
+        get,
+        set,
+        pageId,
+        {
+          strokes: prevStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: prevImages,
+        },
+        {
+          strokes: nextStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: nextImages,
+        },
+      );
+      return;
+    }
 
     const cmd: HistoryCommand = {
       type: 'strokes',
@@ -3538,28 +4033,62 @@ export const useAppStore = create<AppState>((set, get) => ({
       targetPage.paper,
       nextStrokes,
       targetPage.textboxes ?? [],
-      targetPage.images ?? [],
+      nextImages,
       unlockedMasterKey,
       (status) => set({ saveStatus: status }),
     );
   },
 
-  commitLassoRecolor: (pageId, strokeIds, color) => {
+  commitLassoRecolor: (pageId, strokeIds, color, imageIds = []) => {
     const { activeNotebook, pages, undoStack, unlockedMasterKey } = get();
     const targetPage = pages.find((p) => p.id === pageId);
     if (!targetPage || !activeNotebook) return;
 
-    const idSet = new Set(strokeIds);
+    const strokeIdSet = new Set(strokeIds);
+    const imgIdSet = new Set(imageIds);
     const prevStrokes = targetPage.strokes;
-    let changed = false;
+    const prevImages = targetPage.images ?? [];
+    let changedStrokes = false;
     const nextStrokes = prevStrokes.map((s) => {
-      if (idSet.has(s.id) && !s.locked && s.color !== color) {
-        changed = true;
+      if (strokeIdSet.has(s.id) && !s.locked && s.color !== color) {
+        changedStrokes = true;
         return { ...s, color };
       }
       return s;
     });
-    if (!changed) return;
+
+    let changedImages = false;
+    const nextImages =
+      imgIdSet.size > 0
+        ? prevImages.map((im) => {
+            if (imgIdSet.has(im.id) && im.isFill && !im.locked && im.fillColor !== color) {
+              changedImages = true;
+              return recolorFillImage(im, color);
+            }
+            return im;
+          })
+        : prevImages;
+
+    if (!changedStrokes && !changedImages) return;
+
+    if (changedImages) {
+      applyPageContentMutation(
+        get,
+        set,
+        pageId,
+        {
+          strokes: prevStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: prevImages,
+        },
+        {
+          strokes: nextStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: nextImages,
+        },
+      );
+      return;
+    }
 
     const cmd: HistoryCommand = {
       type: 'strokes',
@@ -3582,7 +4111,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       targetPage.paper,
       nextStrokes,
       targetPage.textboxes ?? [],
-      targetPage.images ?? [],
+      prevImages,
       unlockedMasterKey,
       (status) => set({ saveStatus: status }),
     );
@@ -4165,6 +4694,85 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
+  commitFillRegion: (pageId, fillImg, enclosingStrokeIds) => {
+    const targetPage = get().pages.find((p) => p.id === pageId);
+    const activeNotebook = get().activeNotebook;
+    if (!targetPage || !activeNotebook) return;
+
+    const prevStrokes = targetPage.strokes;
+    const prevTextboxes = targetPage.textboxes ?? [];
+    const prevImages = targetPage.images ?? [];
+
+    let nextStrokes = prevStrokes;
+    let nextImages: PageImage[];
+
+    if (enclosingStrokeIds.length > 0) {
+      const enclosingSet = new Set(enclosingStrokeIds);
+      const existingFillGroupIds = new Set<string>();
+      let sharedGroupId: string | undefined;
+      let mixedGroup = false;
+
+      for (const s of prevStrokes) {
+        if (!enclosingSet.has(s.id)) continue;
+        if (s.fillGroupId) {
+          existingFillGroupIds.add(s.fillGroupId);
+        }
+        if (!s.groupId) {
+          mixedGroup = true;
+        } else if (!sharedGroupId) {
+          sharedGroupId = s.groupId;
+        } else if (sharedGroupId !== s.groupId) {
+          mixedGroup = true;
+        }
+      }
+
+      const targetFillGroupId =
+        existingFillGroupIds.values().next().value ?? createId();
+      const inheritedGroupId = !mixedGroup ? sharedGroupId : undefined;
+
+      nextStrokes = prevStrokes.map((s) =>
+        enclosingSet.has(s.id) ||
+        (s.fillGroupId && existingFillGroupIds.has(s.fillGroupId))
+          ? { ...s, fillGroupId: targetFillGroupId }
+          : s,
+      );
+
+      const weldedFill: PageImage = {
+        ...fillImg,
+        isFill: true,
+        fillGroupId: targetFillGroupId,
+        ...(inheritedGroupId && !fillImg.groupId ? { groupId: inheritedGroupId } : {}),
+      };
+
+      nextImages = [
+        ...prevImages.map((im) =>
+          im.fillGroupId && existingFillGroupIds.has(im.fillGroupId)
+            ? { ...im, fillGroupId: targetFillGroupId }
+            : im,
+        ),
+        weldedFill,
+      ];
+    } else {
+      nextImages = [...prevImages, { ...fillImg, isFill: true }];
+    }
+
+    applyPageContentMutation(
+      get,
+      set,
+      pageId,
+      { strokes: prevStrokes, textboxes: prevTextboxes, images: prevImages },
+      { strokes: nextStrokes, textboxes: prevTextboxes, images: nextImages },
+      {
+        activeTextboxId: null,
+        selectedTextboxId: null,
+        selectedTextboxIds: [],
+        selectedImageIds: [],
+        lassoSelection: null,
+        croppingImageId: null,
+      },
+    );
+  },
+
   selectImage: (imageId) => {
     if (!imageId) {
       set({
@@ -4177,7 +4785,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { pages, activePageId } = get();
     const activePage = pages.find((p) => p.id === activePageId);
     const img = (activePage?.images ?? []).find((im) => im.id === imageId);
-    if (activePage && img?.groupId) {
+    if (activePage && (img?.groupId || img?.fillGroupId)) {
       get().setUnifiedSelection(
         activePage.id,
         { strokeIds: [], textboxIds: [], imageIds: [imageId] },
@@ -4692,8 +5300,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...im,
           crop: { ...im.crop },
           id: createId(),
-          x: isWhiteboard ? im.x + 16 : Math.min(targetPage.paper.width - 40, im.x + 16),
-          y: isWhiteboard ? im.y + 16 : Math.min(targetPage.paper.height - 40, im.y + 16),
+          x:
+            isWhiteboard || im.isFill
+              ? im.x + 16
+              : Math.min(targetPage.paper.width - 40, im.x + 16),
+          y:
+            isWhiteboard || im.isFill
+              ? im.y + 16
+              : Math.min(targetPage.paper.height - 40, im.y + 16),
           zIndex: maxZ + idx + 1,
           createdAt: now,
           updatedAt: now,
@@ -4830,12 +5444,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...im,
         crop: { ...im.crop },
         id: createId(),
-        x: isWhiteboard
-          ? im.x + offset
-          : Math.max(8, Math.min(targetPage.paper.width - 40, im.x + offset)),
-        y: isWhiteboard
-          ? im.y + offset
-          : Math.max(8, Math.min(targetPage.paper.height - 40, im.y + offset)),
+        x:
+          isWhiteboard || im.isFill
+            ? im.x + offset
+            : Math.max(8, Math.min(targetPage.paper.width - 40, im.x + offset)),
+        y:
+          isWhiteboard || im.isFill
+            ? im.y + offset
+            : Math.max(8, Math.min(targetPage.paper.height - 40, im.y + offset)),
         zIndex: maxZ + idx + 1,
         createdAt: now,
         updatedAt: now,
@@ -5117,18 +5733,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tbSet = new Set(cur.textboxIds);
     const imgSet = new Set(cur.imageIds);
 
-    let groupId: string | undefined;
-    let isCurrentlySelected = false;
-    if (ref.kind === 'stroke') {
-      groupId = targetPage.strokes.find((s) => s.id === ref.id)?.groupId;
-      isCurrentlySelected = strokeSet.has(ref.id);
-    } else if (ref.kind === 'textbox') {
-      groupId = (targetPage.textboxes ?? []).find((t) => t.id === ref.id)?.groupId;
-      isCurrentlySelected = tbSet.has(ref.id);
-    } else {
-      groupId = (targetPage.images ?? []).find((im) => im.id === ref.id)?.groupId;
-      isCurrentlySelected = imgSet.has(ref.id);
-    }
+    const isCurrentlySelected =
+      ref.kind === 'stroke'
+        ? strokeSet.has(ref.id)
+        : ref.kind === 'textbox'
+          ? tbSet.has(ref.id)
+          : imgSet.has(ref.id);
+
+    const seedSel: PageElementSelection = {
+      strokeIds: ref.kind === 'stroke' ? [ref.id] : [],
+      textboxIds: ref.kind === 'textbox' ? [ref.id] : [],
+      imageIds: ref.kind === 'image' ? [ref.id] : [],
+    };
+    const unitSel = expandSelectionWithGroups(targetPage, seedSel);
 
     const applyToggle = (setObj: Set<string>, id: string, add: boolean) => {
       if (add) setObj.add(id);
@@ -5136,23 +5753,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     const add = !isCurrentlySelected;
-    if (groupId) {
-      for (const s of targetPage.strokes) {
-        if (s.groupId === groupId) applyToggle(strokeSet, s.id, add);
-      }
-      for (const tb of targetPage.textboxes ?? []) {
-        if (tb.groupId === groupId) applyToggle(tbSet, tb.id, add);
-      }
-      for (const im of targetPage.images ?? []) {
-        if (im.groupId === groupId) applyToggle(imgSet, im.id, add);
-      }
-    } else if (ref.kind === 'stroke') {
-      applyToggle(strokeSet, ref.id, add);
-    } else if (ref.kind === 'textbox') {
-      applyToggle(tbSet, ref.id, add);
-    } else {
-      applyToggle(imgSet, ref.id, add);
-    }
+    for (const id of unitSel.strokeIds) applyToggle(strokeSet, id, add);
+    for (const id of unitSel.textboxIds) applyToggle(tbSet, id, add);
+    for (const id of unitSel.imageIds) applyToggle(imgSet, id, add);
 
     get().setUnifiedSelection(
       pageId,
@@ -5363,12 +5966,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         movedAny = true;
         return {
           ...im,
-          x: isWhiteboard
-            ? im.x + dx
-            : Math.max(-im.width + 20, Math.min(targetPage.paper.width - 20, im.x + dx)),
-          y: isWhiteboard
-            ? im.y + dy
-            : Math.max(-im.height + 20, Math.min(targetPage.paper.height - 20, im.y + dy)),
+          x:
+            isWhiteboard || im.isFill
+              ? im.x + dx
+              : Math.max(-im.width + 20, Math.min(targetPage.paper.width - 20, im.x + dx)),
+          y:
+            isWhiteboard || im.isFill
+              ? im.y + dy
+              : Math.max(-im.height + 20, Math.min(targetPage.paper.height - 20, im.y + dy)),
           updatedAt: now,
         };
       }
@@ -5489,12 +6094,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       imgSet.has(im.id)
         ? {
             ...im,
-            x: isWhiteboard
-              ? im.x + dx
-              : Math.max(-im.width + 20, Math.min(targetPage.paper.width - 20, im.x + dx)),
-            y: isWhiteboard
-              ? im.y + dy
-              : Math.max(-im.height + 20, Math.min(targetPage.paper.height - 20, im.y + dy)),
+            x:
+              isWhiteboard || im.isFill
+                ? im.x + dx
+                : Math.max(-im.width + 20, Math.min(targetPage.paper.width - 20, im.x + dx)),
+            y:
+              isWhiteboard || im.isFill
+                ? im.y + dy
+                : Math.max(-im.height + 20, Math.min(targetPage.paper.height - 20, im.y + dy)),
             updatedAt: now,
           }
         : im,
@@ -5509,22 +6116,58 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
-  commitStrokeScale: (pageId, strokeIds, originBounds, targetBounds) => {
+  commitStrokeScale: (pageId, strokeIds, originBounds, targetBounds, imageIds = []) => {
     const { activeNotebook, pages, undoStack, unlockedMasterKey } = get();
     const targetPage = pages.find((p) => p.id === pageId);
-    if (!targetPage || !activeNotebook || strokeIds.length === 0) return;
+    if (!targetPage || !activeNotebook || (strokeIds.length === 0 && imageIds.length === 0)) {
+      return;
+    }
 
-    const idSet = new Set(strokeIds);
+    const strokeIdSet = new Set(strokeIds);
+    const imgIdSet = new Set(imageIds);
     const prevStrokes = targetPage.strokes;
-    let scaledAny = false;
+    const prevImages = targetPage.images ?? [];
+    let scaledAnyStroke = false;
     const nextStrokes = prevStrokes.map((s) => {
-      if (idSet.has(s.id) && !s.locked) {
-        scaledAny = true;
+      if (strokeIdSet.has(s.id) && !s.locked) {
+        scaledAnyStroke = true;
         return scaleStroke(s, originBounds, targetBounds);
       }
       return s;
     });
-    if (!scaledAny) return;
+
+    let scaledAnyImage = false;
+    const nextImages =
+      imgIdSet.size > 0
+        ? prevImages.map((im) => {
+            if (imgIdSet.has(im.id) && im.isFill && !im.locked) {
+              scaledAnyImage = true;
+              return scaleFillImage(im, originBounds, targetBounds);
+            }
+            return im;
+          })
+        : prevImages;
+
+    if (!scaledAnyStroke && !scaledAnyImage) return;
+
+    if (scaledAnyImage) {
+      applyPageContentMutation(
+        get,
+        set,
+        pageId,
+        {
+          strokes: prevStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: prevImages,
+        },
+        {
+          strokes: nextStrokes,
+          textboxes: targetPage.textboxes ?? [],
+          images: nextImages,
+        },
+      );
+      return;
+    }
 
     const cmd: HistoryCommand = {
       type: 'strokes',
@@ -5547,52 +6190,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       targetPage.paper,
       nextStrokes,
       targetPage.textboxes ?? [],
-      targetPage.images ?? [],
+      prevImages,
       unlockedMasterKey,
       (status) => set({ saveStatus: status }),
     );
   },
 
   deleteElementsOffPage: (pageId, sel) => {
-    const { activeNotebook, pages } = get();
-    const targetPage = pages.find((p) => p.id === pageId);
-    if (!targetPage || !activeNotebook) return;
-
-    const strokeSet = new Set(sel.strokeIds);
-    const tbSet = new Set(sel.textboxIds);
-    const imgSet = new Set(sel.imageIds);
-    if (strokeSet.size === 0 && tbSet.size === 0 && imgSet.size === 0) return;
-
-    const prevStrokes = targetPage.strokes;
-    const prevTextboxes = targetPage.textboxes ?? [];
-    const prevImages = targetPage.images ?? [];
-    const nextStrokes = prevStrokes.filter((s) => !strokeSet.has(s.id) || s.locked);
-    const nextTextboxes = prevTextboxes.filter((tb) => !tbSet.has(tb.id) || tb.locked);
-    const nextImages = prevImages.filter((im) => !imgSet.has(im.id) || im.locked);
-
-    const removedCount =
-      (prevStrokes.length - nextStrokes.length) +
-      (prevTextboxes.length - nextTextboxes.length) +
-      (prevImages.length - nextImages.length);
-    if (removedCount === 0) return;
-
-    applyPageContentMutation(
-      get,
-      set,
-      pageId,
-      { strokes: prevStrokes, textboxes: prevTextboxes, images: prevImages },
-      { strokes: nextStrokes, textboxes: nextTextboxes, images: nextImages },
-      {
-        lassoSelection: null,
-        isDraggingLasso: false,
-        activeTextboxId: null,
-        selectedTextboxId: null,
-        selectedTextboxIds: [],
-        textboxSessionBaseline: null,
-        selectedImageIds: [],
-        croppingImageId: null,
-      },
-    );
+    if (sel.strokeIds.length === 0 && sel.textboxIds.length === 0 && sel.imageIds.length === 0) {
+      return;
+    }
+    const removedCount = removeTargetedPageElements(get, set, pageId, sel);
+    if (removedCount <= 0) return;
 
     get().showEditorToast(
       {
@@ -5604,6 +6213,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
       2600,
     );
+  },
+
+  commitScribbleErase: (pageId, targets) => {
+    const removedCount = removeTargetedPageElements(get, set, pageId, targets);
+    if (removedCount < 0) return 0;
+
+    if (removedCount === 0) {
+      get().showEditorToast({ message: 'Scribble cleared', tone: 'navy' }, 1800);
+      return 0;
+    }
+
+    get().showEditorToast(
+      {
+        message:
+          removedCount > 1
+            ? `Scribble erased ${removedCount} items · Ctrl+Z to undo`
+            : 'Scribble erased 1 item · Ctrl+Z to undo',
+        tone: 'navy',
+      },
+      2400,
+    );
+    return removedCount;
   },
 
   revertAltCloneSnapshot: (pageId, prev) => {

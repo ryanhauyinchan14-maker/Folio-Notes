@@ -9,6 +9,7 @@ import {
   FileText,
   GraduationCap,
   ListTree,
+  Lock,
   Mic,
   Presentation,
   Printer,
@@ -24,6 +25,14 @@ import {
   extractNoteOutline,
   noteJsonToMarkdown,
 } from '../../notes/noteExport';
+import {
+  clearNotesSearch,
+  getNotesSearchState,
+  replaceActiveSearchMatch,
+  replaceAllSearchMatches,
+  scrollActiveSearchMatchIntoView,
+  setNotesSearchState,
+} from '../../notes/searchExtension';
 import {
   createNotesExtensions,
   type WikiLinkEventDetail,
@@ -44,12 +53,16 @@ import {
 } from '../../utils/exportNotebook';
 import { isSupportedImageFile, processUploadedImage } from '../../utils/imageImport';
 import { resolveDeskBackdropProps } from '../../utils/settings';
+import { hasVaultSetup } from '../../utils/vaultCrypto';
 import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
 import { InsertSketchModal } from '../modals/InsertSketchModal';
 import { SettingsModal } from '../modals/SettingsModal';
 import { SplitWorkspacePickerModal } from '../modals/SplitWorkspacePickerModal';
+import { UnlockNotebookModal } from '../modals/UnlockNotebookModal';
+import { VaultSetupModal } from '../modals/VaultSetupModal';
 import { AudioNotesPopover, formatAudioTime } from '../studio/AudioNotesPopover';
 import { NotesAiPanel } from './NotesAiPanel';
+import { NotesFindBar } from './NotesFindBar';
 import { NotesFormattingToolbar } from './NotesFormattingToolbar';
 import { NotesOutlineSidebar } from './NotesOutlineSidebar';
 import { NotesSlashMenu } from './NotesSlashMenu';
@@ -80,6 +93,8 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   const deskBackdrop = useAppStore((s) => s.deskBackdrop);
   const deskCustomColor = useAppStore((s) => s.deskCustomColor);
   const closeNotebook = useAppStore((s) => s.closeNotebook);
+  const closeSplitPane = useAppStore((s) => s.closeSplitPane);
+  const lockNow = useAppStore((s) => s.lockNow);
   const openNotebook = useAppStore((s) => s.openNotebook);
   const updateNotebookMeta = useAppStore((s) => s.updateNotebookMeta);
   const saveNotePageData = useAppStore((s) => s.saveNotePageData);
@@ -104,8 +119,19 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   const [sketchModalOpen, setSketchModalOpen] = useState(false);
   const [flashcardsOpen, setFlashcardsOpen] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
+  const [vaultSetupOpen, setVaultSetupOpen] = useState(false);
+  const [lockExistingOpen, setLockExistingOpen] = useState(false);
   const [convertingSlides, setConvertingSlides] = useState(false);
   const [docZoom, setDocZoom] = useState(1);
+  const [findOpen, setFindOpen] = useState(false);
+  const [replaceExpanded, setReplaceExpanded] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findMatchesCount, setFindMatchesCount] = useState(0);
+  const [findActiveIndex, setFindActiveIndex] = useState(-1);
+  const [findFocusSignal, setFindFocusSignal] = useState(0);
+  const findOpenRef = useRef(findOpen);
+  findOpenRef.current = findOpen;
 
   useEffect(() => {
     if (hasSplitPane) {
@@ -195,6 +221,45 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
       }
     }
   }, [activeNotebook?.id, activePage, persistNow]);
+
+  const flushBeforeVaultAction = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!activeNotebook || !activePage) return;
+    const st = useAppStore.getState();
+    const effectiveKey =
+      paneRole === 'split'
+        ? (st.splitPane?.unlockedMasterKey ?? null)
+        : st.unlockedMasterKey;
+    if (activeNotebook.isLocked && !effectiveKey) return;
+    saveNotePageData(activePage.id, latestDataRef.current);
+    await repository.saveNoteDocument(
+      activeNotebook.id,
+      activePage.id,
+      latestDataRef.current,
+      effectiveKey,
+    );
+  }, [activeNotebook, activePage, paneRole, saveNotePageData]);
+
+  const handleVaultLockClick = useCallback(async () => {
+    if (!activeNotebook) return;
+    await flushBeforeVaultAction();
+    if (activeNotebook.isLocked) {
+      if (paneRole === 'split') {
+        await closeSplitPane();
+      } else {
+        await lockNow();
+      }
+      return;
+    }
+    if (!hasVaultSetup()) {
+      setVaultSetupOpen(true);
+      return;
+    }
+    setLockExistingOpen(true);
+  }, [activeNotebook, closeSplitPane, flushBeforeVaultAction, lockNow, paneRole]);
 
   useEffect(() => {
     return () => {
@@ -321,6 +386,11 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
         pageMargins,
         defaultFont,
       };
+      if (findOpenRef.current) {
+        const searchSt = getNotesSearchState(ed);
+        setFindMatchesCount(searchSt?.matches.length ?? 0);
+        setFindActiveIndex(searchSt?.activeIndex ?? -1);
+      }
       schedulePersist(nextData);
     },
   });
@@ -350,6 +420,137 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   }, [exportOpen]);
 
   useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (!findOpen) {
+      clearNotesSearch(editor);
+      setFindMatchesCount(0);
+      setFindActiveIndex(-1);
+      return;
+    }
+    const cur = getNotesSearchState(editor);
+    if (
+      cur &&
+      cur.query === findQuery &&
+      cur.caseSensitive === findCaseSensitive
+    ) {
+      setFindMatchesCount(cur.matches.length);
+      setFindActiveIndex(cur.activeIndex);
+      return;
+    }
+    const next = setNotesSearchState(editor, {
+      query: findQuery,
+      caseSensitive: findCaseSensitive,
+    });
+    const count = next?.matches.length ?? 0;
+    setFindMatchesCount(count);
+    setFindActiveIndex(next?.activeIndex ?? -1);
+    if (count > 0) {
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.requestAnimationFrame === 'function'
+      ) {
+        window.requestAnimationFrame(() =>
+          scrollActiveSearchMatchIntoView(editor),
+        );
+      } else {
+        scrollActiveSearchMatchIntoView(editor);
+      }
+    }
+  }, [editor, findOpen, findQuery, findCaseSensitive]);
+
+  const openFindBar = useCallback(
+    (withReplace = false) => {
+      if (editor && !editor.isDestroyed) {
+        const { from, to } = editor.state.selection;
+        if (from !== to) {
+          const selected = editor.state.doc.textBetween(from, to, ' ');
+          if (
+            selected.length > 0 &&
+            selected.length <= 120 &&
+            !selected.includes('\n')
+          ) {
+            setFindQuery(selected);
+          }
+        }
+      }
+      setFindOpen(true);
+      if (withReplace) {
+        setReplaceExpanded(true);
+      }
+      setFindFocusSignal((n) => n + 1);
+    },
+    [editor],
+  );
+
+  const closeFindBar = useCallback(() => {
+    const searchSt = getNotesSearchState(editor);
+    const activeMatch =
+      searchSt &&
+      searchSt.activeIndex >= 0 &&
+      searchSt.activeIndex < searchSt.matches.length
+        ? searchSt.matches[searchSt.activeIndex]
+        : null;
+    setFindOpen(false);
+    setReplaceExpanded(false);
+    if (editor && !editor.isDestroyed) {
+      clearNotesSearch(editor);
+      if (activeMatch) {
+        try {
+          editor
+            .chain()
+            .focus()
+            .setTextSelection({ from: activeMatch.from, to: activeMatch.to })
+            .run();
+        } catch {
+          editor.commands.focus();
+        }
+      } else {
+        editor.commands.focus();
+      }
+    }
+  }, [editor]);
+
+  const stepFindMatch = useCallback(
+    (delta: number) => {
+      if (!editor || editor.isDestroyed) return;
+      const cur = getNotesSearchState(editor);
+      if (!cur || cur.matches.length === 0) return;
+      const next = setNotesSearchState(editor, {
+        activeIndex: cur.activeIndex + delta,
+      });
+      setFindMatchesCount(next?.matches.length ?? 0);
+      setFindActiveIndex(next?.activeIndex ?? -1);
+      scrollActiveSearchMatchIntoView(editor);
+    },
+    [editor],
+  );
+
+  const handleReplaceOne = useCallback(
+    (replacement: string) => {
+      if (!editor || editor.isDestroyed) return;
+      if (!replaceActiveSearchMatch(editor, replacement)) return;
+      const next = getNotesSearchState(editor);
+      setFindMatchesCount(next?.matches.length ?? 0);
+      setFindActiveIndex(next?.activeIndex ?? -1);
+      if ((next?.matches.length ?? 0) > 0) {
+        scrollActiveSearchMatchIntoView(editor);
+      }
+    },
+    [editor],
+  );
+
+  const handleReplaceAll = useCallback(
+    (replacement: string) => {
+      if (!editor || editor.isDestroyed) return;
+      if (replaceAllSearchMatches(editor, replacement) <= 0) return;
+      const next = getNotesSearchState(editor);
+      setFindMatchesCount(next?.matches.length ?? 0);
+      setFindActiveIndex(next?.activeIndex ?? -1);
+    },
+    [editor],
+  );
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       if (paneRole !== 'primary') return;
@@ -360,6 +561,31 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
       if (settingsOpen || splitPickerOpen || sketchModalOpen || flashcardsOpen || !editor) {
         return;
       }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        e.stopPropagation();
+        openFindBar(false);
+        return;
+      }
+      if (mod && !e.altKey && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        e.stopPropagation();
+        openFindBar(true);
+        return;
+      }
+      if (findOpen && e.key === 'F3') {
+        e.preventDefault();
+        e.stopPropagation();
+        stepFindMatch(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (findOpen && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFindBar();
+        return;
+      }
       const target = e.target;
       if (
         target instanceof HTMLElement &&
@@ -368,7 +594,6 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
       ) {
         return;
       }
-      const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         editor.chain().focus().undo().run();
@@ -384,12 +609,16 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeNotebook?.id,
+    closeFindBar,
     editor,
+    findOpen,
     flashcardsOpen,
+    openFindBar,
     paneRole,
     settingsOpen,
     sketchModalOpen,
     splitPickerOpen,
+    stepFindMatch,
   ]);
 
   const stats = useMemo(() => computeNoteStats(plainText), [plainText]);
@@ -517,6 +746,7 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   return (
     <div
       data-testid="notes-editor-shell"
+      data-folio-font-area="notes"
       style={deskAppearance.style}
       className={`flex h-full flex-col overflow-hidden text-[var(--navy-900)] ${deskAppearance.className}`}
     >
@@ -596,6 +826,33 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
               </>
             )}
           </span>
+
+          {activeNotebook && (
+            <button
+              type="button"
+              data-testid="notes-vault-lock-btn"
+              title={
+                activeNotebook.isLocked
+                  ? 'Lock this Doc now and clear Vault Master Key from memory'
+                  : 'Lock this Doc with Vault encryption (AES-GCM-256)'
+              }
+              onClick={() => void handleVaultLockClick()}
+              className={
+                activeNotebook.isLocked
+                  ? 'folio-press folio-badge-warning inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-bold hover:opacity-90'
+                  : 'folio-press inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 text-xs font-bold hover:bg-[var(--surface-tint)]'
+              }
+            >
+              <Lock
+                className={`h-3.5 w-3.5 ${
+                  activeNotebook.isLocked ? '' : 'text-[var(--navy-600)]'
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {activeNotebook.isLocked ? 'Lock Now' : 'Lock Doc'}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -768,6 +1025,26 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
             onChangeDefaultFont={handleDefaultFontChange}
             onTriggerImageUpload={() => imageInputRef.current?.click()}
             onOpenInsertSketch={() => setSketchModalOpen(true)}
+            onOpenFind={() => openFindBar(false)}
+            findOpen={findOpen}
+          />
+
+          <NotesFindBar
+            open={findOpen}
+            replaceExpanded={replaceExpanded}
+            query={findQuery}
+            caseSensitive={findCaseSensitive}
+            matchCount={findMatchesCount}
+            activeIndex={findActiveIndex}
+            focusSignal={findFocusSignal}
+            onQueryChange={setFindQuery}
+            onToggleCaseSensitive={() => setFindCaseSensitive((v) => !v)}
+            onToggleReplace={() => setReplaceExpanded((v) => !v)}
+            onNext={() => stepFindMatch(1)}
+            onPrev={() => stepFindMatch(-1)}
+            onReplaceOne={handleReplaceOne}
+            onReplaceAll={handleReplaceAll}
+            onClose={closeFindBar}
           />
 
           <main
@@ -929,6 +1206,19 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
         initialTab="review"
         scopeNotebookId={activeNotebook?.id ?? null}
         onClose={() => setFlashcardsOpen(false)}
+      />
+
+      <VaultSetupModal
+        open={vaultSetupOpen}
+        notebookToLock={activeNotebook}
+        onClose={() => setVaultSetupOpen(false)}
+      />
+
+      <UnlockNotebookModal
+        open={lockExistingOpen}
+        notebook={activeNotebook}
+        mode="lock-existing"
+        onClose={() => setLockExistingOpen(false)}
       />
     </div>
   );

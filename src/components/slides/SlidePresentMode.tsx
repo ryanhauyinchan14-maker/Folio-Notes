@@ -152,6 +152,7 @@ export const SlidePresentMode: React.FC<SlidePresentModeProps> = ({
   return (
     <div
       data-testid="slides-present-mode"
+      data-folio-font-area="slides"
       onMouseMove={(e) => {
         if (laserEnabled) setLaserPos({ x: e.clientX, y: e.clientY });
       }}

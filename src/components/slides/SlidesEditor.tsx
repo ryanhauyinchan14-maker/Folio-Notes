@@ -157,6 +157,21 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const uploadImgInputRef = useRef<HTMLInputElement | null>(null);
   const uploadBgInputRef = useRef<HTMLInputElement | null>(null);
+  const lastHandledPasteAtRef = useRef(0);
+  const pasteFallbackTimerRef = useRef<number | null>(null);
+
+  const isThisPaneFocused = useCallback((): boolean => {
+    if (paneRole !== 'primary') return false;
+    const storeState = useAppStore.getState();
+    if (
+      storeState.splitPane &&
+      activeNotebook &&
+      storeState.activeNotebook?.id !== activeNotebook.id
+    ) {
+      return false;
+    }
+    return true;
+  }, [activeNotebook, paneRole]);
 
   useEffect(() => {
     setSelectedIds([]);
@@ -417,23 +432,82 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     [applySlideDataChange, currentSlideData, selectedIds, slideH, slideW],
   );
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (paneRole !== 'primary') return;
+  const handleInsertImageBlobs = useCallback(
+    async (blobs: Blob[]) => {
+      if (blobs.length === 0) return;
+      const decoded: Array<{ dataUrl: string; naturalWidth: number; naturalHeight: number }> = [];
+      for (const blob of blobs) {
+        try {
+          decoded.push(await processUploadedImage(blob));
+        } catch {
+          // Ignore invalid/corrupt pasted image blobs
+        }
+      }
+      if (decoded.length === 0) return;
+
       const storeState = useAppStore.getState();
-      if (storeState.splitPane && activeNotebook && storeState.activeNotebook?.id !== activeNotebook.id) {
-        return;
+      const targetPages = paneRole === 'split' ? (storeState.splitPane?.pages ?? []) : storeState.pages;
+      const targetPageId =
+        paneRole === 'split' ? storeState.splitPane?.activePageId : storeState.activePageId;
+      const freshSlide =
+        targetPages.find((p) => p.id === targetPageId) ?? targetPages[0] ?? activeSlide;
+      const freshSlideData = freshSlide?.slideData ?? currentSlideData;
+      const targetW = freshSlide?.paper.width ?? slideW;
+      const targetH = freshSlide?.paper.height ?? slideH;
+
+      let z = freshSlideData.elements.reduce((m, e) => Math.max(m, e.zIndex), 0) + 1;
+      const added: SlideElement[] = decoded.map((img, i) => {
+        const base = createSlideImageElement(img, targetW, targetH, z++);
+        if (i === 0) return base;
+        return {
+          ...base,
+          x: Math.max(0, Math.min(targetW - base.width, base.x + i * 28)),
+          y: Math.max(0, Math.min(targetH - base.height, base.y + i * 28)),
+        };
+      });
+
+      if (freshSlide) {
+        const nextData: SlideData = {
+          ...freshSlideData,
+          elements: [...freshSlideData.elements, ...added],
+        };
+        if (freshSlide.id === activeSlide?.id) {
+          applySlideDataChange(nextData, true);
+        } else {
+          saveSlidePageData(freshSlide.id, nextData);
+        }
+        setSelectedIds(added.map((a) => a.id));
       }
-      if (presentOpen || sizeModalOpen || settingsOpen) return;
-      const target = e.target;
-      if (
-        target instanceof HTMLElement &&
-        (['input', 'textarea', 'select'].includes(target.tagName.toLowerCase()) ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+    },
+    [activeSlide, applySlideDataChange, currentSlideData, paneRole, saveSlidePageData, slideH, slideW],
+  );
+
+  const handleUploadSlideImages = useCallback(
+    async (files: File[]) => {
+      const supported = files.filter(isSupportedImageFile);
+      await handleInsertImageBlobs(supported);
+    },
+    [handleInsertImageBlobs],
+  );
+
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.closest('[role="dialog"]')) return true;
+      const tag = target.tagName.toLowerCase();
+      return (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target.isContentEditable
+      );
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !isThisPaneFocused()) return;
+      if (presentOpen || sizeModalOpen || settingsOpen || sketchModalOpen || flashcardsOpen) return;
+      if (isEditableTarget(e.target)) return;
+
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -450,9 +524,19 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
       } else if (mod && e.key.toLowerCase() === 'c' && selectedIds.length > 0) {
         e.preventDefault();
         copySelectedElements();
-      } else if (mod && e.key.toLowerCase() === 'v' && copiedElements.length > 0) {
-        e.preventDefault();
-        pasteCopiedElements();
+      } else if (mod && e.key.toLowerCase() === 'v' && !e.altKey) {
+        // Do NOT call preventDefault() so the native paste event still delivers external clipboard images.
+        if (copiedElements.length > 0) {
+          if (pasteFallbackTimerRef.current !== null) {
+            window.clearTimeout(pasteFallbackTimerRef.current);
+          }
+          pasteFallbackTimerRef.current = window.setTimeout(() => {
+            pasteFallbackTimerRef.current = null;
+            if (performance.now() - lastHandledPasteAtRef.current < 80) return;
+            lastHandledPasteAtRef.current = performance.now();
+            pasteCopiedElements();
+          }, 24);
+        }
       } else if (mod && e.key.toLowerCase() === 'a' && currentSlideData.elements.length > 0) {
         e.preventDefault();
         handleSelectAll();
@@ -467,26 +551,70 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
         setPresentOpen(true);
       }
     };
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || !isThisPaneFocused()) return;
+      if (presentOpen || sizeModalOpen || settingsOpen || sketchModalOpen || flashcardsOpen) return;
+      if (isEditableTarget(e.target)) return;
+
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const imageBlobs: Blob[] = [];
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) imageBlobs.push(blob);
+        }
+      }
+      if (imageBlobs.length === 0 && e.clipboardData?.files) {
+        for (const f of Array.from(e.clipboardData.files)) {
+          if (f.type.startsWith('image/')) imageBlobs.push(f);
+        }
+      }
+
+      if (imageBlobs.length > 0) {
+        lastHandledPasteAtRef.current = performance.now();
+        e.preventDefault();
+        void handleInsertImageBlobs(imageBlobs);
+        return;
+      }
+
+      if (copiedElements.length > 0) {
+        lastHandledPasteAtRef.current = performance.now();
+        e.preventDefault();
+        pasteCopiedElements();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      if (pasteFallbackTimerRef.current !== null) {
+        window.clearTimeout(pasteFallbackTimerRef.current);
+        pasteFallbackTimerRef.current = null;
+      }
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
   }, [
-    activeNotebook?.id,
     copiedElements.length,
     copySelectedElements,
     currentSlideData.elements.length,
     deleteSelectedElements,
     duplicateSelectedElements,
+    flashcardsOpen,
     handleGroupSelected,
+    handleInsertImageBlobs,
     handleRedo,
     handleSelectAll,
     handleUndo,
     handleUngroupSelected,
-    paneRole,
+    isThisPaneFocused,
     pasteCopiedElements,
     presentOpen,
     selectedIds.length,
     settingsOpen,
     sizeModalOpen,
+    sketchModalOpen,
   ]);
 
   const singleSelected =
@@ -657,23 +785,6 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     }
   };
 
-  const handleUploadSlideImages = async (files: File[]) => {
-    const added: SlideElement[] = [];
-    let z = nextZ();
-    for (const file of files) {
-      if (!isSupportedImageFile(file)) continue;
-      const processed = await processUploadedImage(file);
-      added.push(createSlideImageElement(processed, slideW, slideH, z++));
-    }
-    if (added.length > 0) {
-      applySlideDataChange(
-        { ...currentSlideData, elements: [...currentSlideData.elements, ...added] },
-        true,
-      );
-      setSelectedIds(added.map((a) => a.id));
-    }
-  };
-
   const handleUploadBackgroundImage = async (file: File) => {
     if (!isSupportedImageFile(file)) return;
     const processed = await processUploadedImage(file);
@@ -744,6 +855,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
   return (
     <div
       data-testid="slides-editor-shell"
+      data-folio-font-area="slides"
       style={deskAppearance.style}
       className={`folio-slides-theme flex h-full flex-col overflow-hidden text-[var(--navy-900)] ${deskAppearance.className}`}
     >
@@ -781,7 +893,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
                 setTitleDraft(activeNotebook?.title ?? '');
                 setEditingTitle(true);
               }}
-              className="folio-press max-w-[180px] truncate rounded-xl px-2 py-1 text-xs font-bold hover:bg-[var(--surface-tint)] sm:text-sm"
+              className="folio-press folio-display-heading max-w-[180px] truncate rounded-xl px-2 py-1 text-xs font-bold hover:bg-[var(--surface-tint)] sm:text-sm"
             >
               {activeNotebook?.title ?? 'Untitled Presentation'}
             </button>
@@ -800,7 +912,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
             className="folio-btn-secondary folio-press inline-flex h-7 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold"
           >
             <Maximize2 className="h-3 w-3 text-[var(--crimson-500)]" />
-            <span>
+            <span className="folio-mono">
               {activeNotebook?.slideSizePreset ?? '16:9'} · {slideW}×{slideH}
             </span>
           </button>
@@ -1085,6 +1197,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
             onToggleLock={handleToggleLockSelected}
             onAddTextBox={() => handleAddText('body')}
             onSelectAll={handleSelectAll}
+            onDropImageFiles={(files) => void handleUploadSlideImages(files)}
           />
 
           <SlideFilmstrip

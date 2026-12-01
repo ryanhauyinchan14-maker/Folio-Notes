@@ -10,6 +10,7 @@ interface CoverPreviewProps {
   locked?: boolean;
   pinned?: boolean;
   compact?: boolean;
+  selectionMode?: boolean;
   className?: string;
 }
 
@@ -23,6 +24,7 @@ export const CoverPreview: React.FC<CoverPreviewProps> = ({
   locked = false,
   pinned = false,
   compact = false,
+  selectionMode = false,
   className = '',
 }) => {
   const isWhiteboard = mode === 'whiteboard';
@@ -159,7 +161,11 @@ export const CoverPreview: React.FC<CoverPreviewProps> = ({
         />
       )}
       {(locked || pinned) && (
-        <div className="pointer-events-none absolute right-2.5 top-2.5 z-20 flex items-center gap-1">
+        <div
+          className={`pointer-events-none absolute top-2.5 z-20 flex items-center gap-1 transition-all duration-150 ${
+            selectionMode ? 'right-10' : 'right-2.5'
+          }`}
+        >
           {pinned && (
             <div
               data-testid="pinned-cover-badge"

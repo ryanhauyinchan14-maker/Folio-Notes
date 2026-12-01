@@ -14,7 +14,6 @@ import {
   HelpCircle,
   Layers,
   LayoutGrid,
-  Lock,
   Mic,
   Paintbrush,
   PanelLeft,
@@ -83,7 +82,6 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   const activeNotebook = useAppStore((s) => s.activeNotebook);
   const hasSplitPane = useAppStore((s) => Boolean(s.splitPane));
   const closeNotebook = useAppStore((s) => s.closeNotebook);
-  const lockNow = useAppStore((s) => s.lockNow);
   const updateNotebookMeta = useAppStore((s) => s.updateNotebookMeta);
   const undoStack = useAppStore((s) => s.undoStack);
   const redoStack = useAppStore((s) => s.redoStack);
@@ -422,19 +420,6 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
         </span>
 
         <UpdateHeaderButton />
-
-        {activeNotebook?.isLocked && (
-          <button
-            type="button"
-            data-testid="lock-now-button"
-            title="Lock notebook and clear Master Key from memory"
-            onClick={() => void lockNow()}
-            className="folio-press folio-badge-warning inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold hover:opacity-90"
-          >
-            <Lock className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Lock Now</span>
-          </button>
-        )}
 
         {onToggleStudioPopover && (
           <div className="flex items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/90 p-0.5">

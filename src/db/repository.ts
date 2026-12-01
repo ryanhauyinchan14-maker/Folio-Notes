@@ -869,6 +869,9 @@ export class NotesRepository {
   async lockNotebook(notebookId: string, masterKey: CryptoKey): Promise<void> {
     const notebook = await this.database.notebooks.get(notebookId);
     if (!notebook) return;
+    if (notebook.mode !== 'notes') {
+      throw new Error('Vault Lock is only available for Docs.');
+    }
 
     const [rawPages, rawAssets] = await Promise.all([
       this.database.pages.where('notebookId').equals(notebookId).toArray(),

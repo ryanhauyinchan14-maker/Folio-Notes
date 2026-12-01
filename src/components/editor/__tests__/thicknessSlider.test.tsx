@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useAppStore } from '../../../store/useAppStore';
 import { ContextualSubBar } from '../ContextualSubBar';
+import { ProcreateSideSliders } from '../ProcreateSideSliders';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,21 +43,35 @@ describe('v1.4.18 Pen & Highlighter precision thickness dropdown slider (1 px to
     container.remove();
   });
 
-  it('keeps the 3 presets and opens a 1 px to 15 px precision slider popover from the down arrow', async () => {
+  it('houses the 3 thickness presets & 1 px to 15 px precision slider inside ProcreateSideSliders (removed from ContextualSubBar)', async () => {
     await act(async () => {
-      root.render(<ContextualSubBar activePage={null} />);
+      root.render(
+        <>
+          <ContextualSubBar activePage={null} />
+          <ProcreateSideSliders />
+        </>,
+      );
     });
 
-    // Presets remain intact
-    expect(container.querySelector('button[aria-label="Thickness 2px"]')).not.toBeNull();
-    expect(container.querySelector('button[aria-label="Thickness 4.5px"]')).not.toBeNull();
-    expect(container.querySelector('button[aria-label="Thickness 8px"]')).not.toBeNull();
+    // Thickness presets & trigger removed from top ContextualSubBar
+    const subbar = container.querySelector('[data-testid="contextual-subbar"]')!;
+    expect(subbar).not.toBeNull();
+    expect(subbar.querySelector('[data-testid="thickness-presets-pill"]')).toBeNull();
+    expect(subbar.querySelector('[data-testid="thickness-slider-trigger"]')).toBeNull();
+
+    // Presets & trigger live inside ProcreateSideSliders
+    const sideSliders = container.querySelector('[data-testid="procreate-side-sliders"]')!;
+    expect(sideSliders).not.toBeNull();
+    expect(sideSliders.querySelector('[data-testid="thickness-presets-pill"]')).not.toBeNull();
+    expect(sideSliders.querySelector('button[aria-label="Thickness 2px"]')).not.toBeNull();
+    expect(sideSliders.querySelector('button[aria-label="Thickness 4.5px"]')).not.toBeNull();
+    expect(sideSliders.querySelector('button[aria-label="Thickness 8px"]')).not.toBeNull();
 
     // Popover closed initially
     expect(document.body.querySelector('[data-testid="thickness-slider-popover"]')).toBeNull();
 
-    // Open dropdown via down arrow
-    const trigger = container.querySelector<HTMLButtonElement>(
+    // Open dropdown via trigger
+    const trigger = sideSliders.querySelector<HTMLButtonElement>(
       '[data-testid="thickness-slider-trigger"]',
     )!;
     expect(trigger).not.toBeNull();
@@ -105,7 +120,7 @@ describe('v1.4.18 Pen & Highlighter precision thickness dropdown slider (1 px to
 
     // Clicking a preset dot syncs the slider readout cleanly
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Thickness 8px"]')!.click();
+      sideSliders.querySelector<HTMLButtonElement>('button[aria-label="Thickness 8px"]')!.click();
     });
     expect(useAppStore.getState().penSize).toBe(8);
     expect(
@@ -125,7 +140,7 @@ describe('v1.4.18 Pen & Highlighter precision thickness dropdown slider (1 px to
       useAppStore.getState().setActiveTool('highlighter');
     });
     await act(async () => {
-      container
+      sideSliders
         .querySelector<HTMLButtonElement>('[data-testid="thickness-slider-trigger"]')!
         .click();
     });

@@ -10,7 +10,7 @@ import type {
 import { getImageBounds } from './imageRenderer';
 import { getTextboxBounds } from './selection';
 
-export const WHITEBOARD_MIN_ZOOM = 0.05;
+export const WHITEBOARD_MIN_ZOOM = 0.01;
 export const WHITEBOARD_MAX_ZOOM = 5.0;
 export const NOTEBOOK_MIN_ZOOM = 0.35;
 export const NOTEBOOK_ABSOLUTE_MIN_ZOOM = 0.01;
@@ -119,7 +119,7 @@ export function screenToWorld(
   sy: number,
   camera: WhiteboardCamera,
 ): { x: number; y: number } {
-  const safeZoom = Math.max(0.005, camera.zoom || 1);
+  const safeZoom = Math.max(0.002, camera.zoom || 1);
   return {
     x: (sx - camera.offsetX) / safeZoom,
     y: (sy - camera.offsetY) / safeZoom,
@@ -131,7 +131,7 @@ export function worldToScreen(
   wy: number,
   camera: WhiteboardCamera,
 ): { x: number; y: number } {
-  const safeZoom = Math.max(0.005, camera.zoom || 1);
+  const safeZoom = Math.max(0.002, camera.zoom || 1);
   return {
     x: wx * safeZoom + camera.offsetX,
     y: wy * safeZoom + camera.offsetY,

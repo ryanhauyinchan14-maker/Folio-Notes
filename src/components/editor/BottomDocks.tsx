@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Crosshair,
@@ -24,7 +26,9 @@ import {
 } from '../../canvas/whiteboard';
 import { useAppStore } from '../../store/useAppStore';
 import type { ToolType } from '../../types/notes';
+import { FILL_GROW_OPTIONS } from '../../utils/settings';
 import { formatShortcutCompact } from '../../utils/shortcuts';
+import { getCssFallbackZoomFactor } from '../../utils/uiZoom';
 import { MorphingPill, useMorphingIndicator } from '../common/MorphingIndicator';
 
 interface BottomDocksProps {
@@ -46,7 +50,7 @@ interface BottomDocksProps {
 
 const NOTEBOOK_ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const NOTEBOOK_LOW_ZOOM_PRESETS = [0.02, 0.05, 0.1, 0.25];
-const WHITEBOARD_ZOOM_PRESETS = [0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5];
+const WHITEBOARD_ZOOM_PRESETS = [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5];
 
 export const BottomDocks: React.FC<BottomDocksProps> = ({
   isWhiteboard = false,
@@ -71,8 +75,12 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
   const pages = useAppStore((s) => s.pages);
   const dockPosition = useAppStore((s) => s.dockPosition);
   const keyboardShortcuts = useAppStore((s) => s.keyboardShortcuts);
+  const fillGrow = useAppStore((s) => s.fillGrow);
+  const setFillGrow = useAppStore((s) => s.setFillGrow);
 
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [fillGrowOpen, setFillGrowOpen] = useState(false);
+  const [fillGrowPos, setFillGrowPos] = useState<{ left: number; top: number } | null>(null);
   const [magneticScales, setMagneticScales] = useState<number[]>([]);
   const [insertImageScale, setInsertImageScale] = useState(1);
   const [reducedMotion, setReducedMotion] = useState(() =>
@@ -81,7 +89,110 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
       : false,
   );
   const toolBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const fillBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fillGrowPopoverRef = useRef<HTMLDivElement | null>(null);
+  const fillGrowCloseTimerRef = useRef<number | null>(null);
   const insertImageBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const clearFillGrowCloseTimer = useCallback(() => {
+    if (fillGrowCloseTimerRef.current !== null) {
+      window.clearTimeout(fillGrowCloseTimerRef.current);
+      fillGrowCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const openFillGrowMenu = useCallback(() => {
+    clearFillGrowCloseTimer();
+    setFillGrowOpen(true);
+  }, [clearFillGrowCloseTimer]);
+
+  const scheduleCloseFillGrowMenu = useCallback(() => {
+    clearFillGrowCloseTimer();
+    fillGrowCloseTimerRef.current = window.setTimeout(() => {
+      fillGrowCloseTimerRef.current = null;
+      setFillGrowOpen(false);
+    }, 180);
+  }, [clearFillGrowCloseTimer]);
+
+  useEffect(() => {
+    return () => {
+      clearFillGrowCloseTimer();
+    };
+  }, [clearFillGrowCloseTimer]);
+
+  useEffect(() => {
+    if (!fillGrowOpen) {
+      setFillGrowPos(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const btn = fillBtnRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const zoomFactor = Math.max(0.25, getCssFallbackZoomFactor());
+      const viewportW = (window.innerWidth || 1280) / zoomFactor;
+      const viewportH = (window.innerHeight || 800) / zoomFactor;
+      const MENU_W = 132;
+      const MENU_H = 264;
+      const MARGIN = 10;
+
+      const trigLeft = rect.left / zoomFactor;
+      const trigRight = rect.right / zoomFactor;
+      const trigTop = rect.top / zoomFactor;
+      const trigBottom = rect.bottom / zoomFactor;
+      const trigCenterX = (trigLeft + trigRight) / 2;
+      const trigCenterY = (trigTop + trigBottom) / 2;
+
+      if (dockPosition === 'left') {
+        const left = Math.min(viewportW - MENU_W - MARGIN, Math.round(trigRight + 10));
+        const top = Math.max(
+          MARGIN,
+          Math.min(viewportH - MENU_H - MARGIN, Math.round(trigCenterY - MENU_H / 2)),
+        );
+        setFillGrowPos({ left, top });
+        return;
+      }
+
+      const left = Math.max(
+        MARGIN,
+        Math.min(viewportW - MENU_W - MARGIN, Math.round(trigCenterX - MENU_W / 2)),
+      );
+      const spaceBelow = viewportH - trigBottom - MARGIN;
+      const openBelow = dockPosition === 'top' || spaceBelow >= MENU_H;
+      const top = openBelow
+        ? Math.min(viewportH - MENU_H - MARGIN, Math.round(trigBottom + 8))
+        : Math.max(MARGIN, Math.round(trigTop - MENU_H - 8));
+      setFillGrowPos({ left, top });
+    };
+
+    updatePosition();
+
+    const handleOutside = (ev: Event) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (fillBtnRef.current?.contains(target)) return;
+      if (fillGrowPopoverRef.current?.contains(target)) return;
+      setFillGrowOpen(false);
+    };
+
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setFillGrowOpen(false);
+      }
+    };
+
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('pointerdown', handleOutside, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('pointerdown', handleOutside, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [fillGrowOpen, dockPosition]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -211,6 +322,7 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
         <MorphingPill indicator={toolIndicator} className="rounded-xl" />
         {tools.map((tool, idx) => {
           const active = effectiveTool === tool.id;
+          const isFillTool = tool.id === 'fill';
           const magScale = reducedMotion ? 1 : (magneticScales[idx] ?? 1);
           const magLift = ((magScale - 1) / 0.24) * 3.5;
           return (
@@ -218,17 +330,24 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
               key={tool.id}
               ref={(node) => {
                 toolBtnRefs.current[idx] = node;
+                if (isFillTool) fillBtnRef.current = node;
               }}
               type="button"
               data-morph-key={tool.id}
               title={
                 tool.id === 'pan'
                   ? `Select (${tool.shortcut}) · Space+Drag to Pan`
-                  : `${tool.label} (${tool.shortcut})`
+                  : isFillTool
+                    ? `${tool.label} (${tool.shortcut}) · Grow ${fillGrow}px`
+                    : `${tool.label} (${tool.shortcut})`
               }
               aria-label={tool.label}
               aria-pressed={active}
               onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={isFillTool ? openFillGrowMenu : undefined}
+              onMouseLeave={isFillTool ? scheduleCloseFillGrowMenu : undefined}
+              onFocus={isFillTool ? openFillGrowMenu : undefined}
+              onBlur={isFillTool ? scheduleCloseFillGrowMenu : undefined}
               onClick={(e) => {
                 setActiveTool(tool.id);
                 e.currentTarget.blur();
@@ -454,6 +573,68 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
     </div>
   );
 
+  const fillGrowPopoverElement =
+    fillGrowOpen &&
+    fillGrowPos &&
+    typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={fillGrowPopoverRef}
+            data-testid="fill-grow-popover"
+            onMouseEnter={openFillGrowMenu}
+            onMouseLeave={scheduleCloseFillGrowMenu}
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              left: `${fillGrowPos.left}px`,
+              top: `${fillGrowPos.top}px`,
+            }}
+            className="folio-popover fixed z-[80] w-[132px] rounded-2xl p-1.5 text-[var(--navy-900)]"
+          >
+            <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--navy-600)]">
+              <span>Grow</span>
+              <span className="folio-mono rounded bg-[var(--surface-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--navy-900)] ring-1 ring-[var(--border-subtle)] tabular-nums">
+                {fillGrow} px
+              </span>
+            </div>
+            <div className="space-y-0.5">
+              {FILL_GROW_OPTIONS.map((opt) => {
+                const selected = fillGrow === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    data-testid={`fill-grow-option-${opt}`}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setFillGrow(opt);
+                      setActiveTool('fill');
+                      setFillGrowOpen(false);
+                    }}
+                    className={`folio-press flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      selected
+                        ? 'bg-[#DBF2FC]/75 font-bold text-[#072D59]'
+                        : 'text-[var(--navy-900)] hover:bg-[var(--surface-tint)]'
+                    }`}
+                  >
+                    <span className="folio-mono flex items-center gap-1.5 tabular-nums">
+                      <span>{opt}</span>
+                      {opt === 1 && (
+                        <span className="text-[9px] font-medium text-[var(--navy-600)]">
+                          Default
+                        </span>
+                      )}
+                    </span>
+                    {selected && <Check className="h-3.5 w-3.5 text-[var(--crimson-500)]" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
   const aiSidebarOffsetStyle = aiSidebarOpen
     ? ({ '--ai-sidebar-offset': `${aiSidebarWidth + 16}px` } as React.CSSProperties)
     : undefined;
@@ -477,6 +658,7 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
         >
           {zoomPillElement}
         </div>
+        {fillGrowPopoverElement}
       </>
     );
   }
@@ -499,6 +681,7 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
         >
           {zoomPillElement}
         </div>
+        {fillGrowPopoverElement}
       </>
     );
   }
@@ -515,6 +698,7 @@ export const BottomDocks: React.FC<BottomDocksProps> = ({
       {!aiSidebarOpen && <div className="hidden xl:block" aria-hidden="true" />}
       {toolDockElement}
       {zoomPillElement}
+      {fillGrowPopoverElement}
     </div>
   );
 };

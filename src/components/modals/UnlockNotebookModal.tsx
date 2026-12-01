@@ -24,22 +24,33 @@ import {
 interface UnlockNotebookModalProps {
   open: boolean;
   notebook: Notebook | null;
+  notebooks?: Notebook[];
   folder?: Folder | null;
-  mode: 'open' | 'remove-lock' | 'lock-existing' | 'export' | 'delete' | 'delete-folder';
+  mode:
+    | 'open'
+    | 'remove-lock'
+    | 'lock-existing'
+    | 'export'
+    | 'delete'
+    | 'delete-folder'
+    | 'delete-many';
   onUnlockedForExport?: (
     notebook: Notebook,
     pages: Page[],
     pdfAssets?: Map<string, ArrayBuffer>,
   ) => void;
+  onBatchDeleted?: () => void;
   onClose: () => void;
 }
 
 export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
   open,
   notebook,
+  notebooks,
   folder = null,
   mode,
   onUnlockedForExport,
+  onBatchDeleted,
   onClose,
 }) => {
   const lockNotebookWithPassword = useAppStore((s) => s.lockNotebookWithPassword);
@@ -51,6 +62,8 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
   const deleteLockedNotebookWithRecoveryKey = useAppStore(
     (s) => s.deleteLockedNotebookWithRecoveryKey,
   );
+  const deleteNotebooksWithPassword = useAppStore((s) => s.deleteNotebooksWithPassword);
+  const deleteNotebooksWithRecoveryKey = useAppStore((s) => s.deleteNotebooksWithRecoveryKey);
   const deleteFolderWithPassword = useAppStore((s) => s.deleteFolderWithPassword);
   const deleteFolderWithRecoveryKey = useAppStore((s) => s.deleteFolderWithRecoveryKey);
 
@@ -81,11 +94,26 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
     [newPassword],
   );
 
-  if (!open || (mode === 'delete-folder' ? !folder : !notebook)) return null;
+  if (
+    !open ||
+    (mode === 'delete-folder'
+      ? !folder
+      : mode === 'delete-many'
+        ? !notebooks || notebooks.length === 0
+        : !notebook)
+  ) {
+    return null;
+  }
 
   const isLockingExisting = mode === 'lock-existing';
-  const isDeleteMode = mode === 'delete' || mode === 'delete-folder';
-  const targetTitle = mode === 'delete-folder' ? folder!.name : notebook!.title;
+  const isDeleteMode = mode === 'delete' || mode === 'delete-folder' || mode === 'delete-many';
+  const lockedBatchCount = (notebooks ?? []).filter((n) => n.isLocked).length;
+  const targetTitle =
+    mode === 'delete-folder'
+      ? folder!.name
+      : mode === 'delete-many'
+        ? `${notebooks!.length} selected item${notebooks!.length === 1 ? '' : 's'}`
+        : notebook!.title;
 
   const handlePasswordSubmit = async (
     e: React.FormEvent,
@@ -108,6 +136,16 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
 
       if (mode === 'delete-folder' && folder) {
         await deleteFolderWithPassword(folder.id, password);
+        onClose();
+        return;
+      }
+
+      if (mode === 'delete-many' && notebooks && notebooks.length > 0) {
+        await deleteNotebooksWithPassword(
+          notebooks.map((n) => n.id),
+          password,
+        );
+        onBatchDeleted?.();
         onClose();
         return;
       }
@@ -136,8 +174,12 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
         await unlockNotebookWithPassword(notebook.id, password, targetAction);
         onClose();
       }
-    } catch {
-      setError('Incorrect Vault Password. Please try again.');
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('only available for Docs')) {
+        setError(err.message);
+      } else {
+        setError('Incorrect Vault Password. Please try again.');
+      }
     } finally {
       setBusy(false);
     }
@@ -183,6 +225,16 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
       }
       if (mode === 'delete-folder' && folder) {
         await deleteFolderWithRecoveryKey(folder.id, parsed, newPassword);
+        onClose();
+        return;
+      }
+      if (mode === 'delete-many' && notebooks && notebooks.length > 0) {
+        await deleteNotebooksWithRecoveryKey(
+          notebooks.map((n) => n.id),
+          parsed,
+          newPassword,
+        );
+        onBatchDeleted?.();
         onClose();
         return;
       }
@@ -250,18 +302,20 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
             <div>
               <h2 id="unlock-notebook-title" className="text-base font-bold text-[var(--navy-900)]">
                 {isLockingExisting
-                  ? 'Lock Notebook'
+                  ? 'Lock Doc'
                   : forgotMode
                     ? 'Reset Password with Recovery Key'
                     : mode === 'delete'
-                      ? 'Delete Locked Notebook'
+                      ? 'Delete Locked Doc'
                       : mode === 'delete-folder'
                         ? 'Delete Protected Folder'
-                        : mode === 'export'
-                          ? 'Unlock to Export'
-                          : mode === 'remove-lock'
-                            ? 'Unlock / Remove Lock'
-                            : 'Unlock Notebook'}
+                        : mode === 'delete-many'
+                          ? 'Delete Selected Items'
+                          : mode === 'export'
+                            ? 'Unlock to Export'
+                            : mode === 'remove-lock'
+                              ? 'Unlock / Remove Lock'
+                              : 'Unlock Doc'}
               </h2>
               <p className="max-w-[240px] truncate text-xs text-[var(--navy-600)]">
                 {targetTitle}
@@ -290,14 +344,23 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
                   <p>
                     {mode === 'delete-folder' ? (
                       <>
-                        <strong>{targetTitle}</strong> contains Vault locked notebooks. Enter your
-                        Vault Password to delete this folder and move its notebooks to Trash for 7
-                        days.
+                        <strong>{targetTitle}</strong> contains Vault locked Docs. Enter your Vault
+                        Password to delete this folder and move its items to Trash for 7 days.
+                      </>
+                    ) : mode === 'delete-many' ? (
+                      <>
+                        Your selection includes{' '}
+                        <strong>
+                          {lockedBatchCount} Vault locked Doc{lockedBatchCount === 1 ? '' : 's'}
+                        </strong>
+                        . Enter your Vault Password to move all{' '}
+                        <strong>{notebooks!.length}</strong> selected items to Recently Deleted for
+                        7 days (locked Docs stay encrypted).
                       </>
                     ) : (
                       <>
                         Enter your Vault Password to delete <strong>{targetTitle}</strong>. Deleted
-                        notebooks stay encrypted in Recently Deleted for 7 days.
+                        Docs stay encrypted in Recently Deleted for 7 days.
                       </>
                     )}
                   </p>
@@ -397,7 +460,9 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
                         ? 'Deleting...'
                         : mode === 'delete-folder'
                           ? 'Verify & Delete Folder'
-                          : 'Verify & Delete'}
+                          : mode === 'delete-many'
+                            ? `Verify & Delete (${notebooks!.length})`
+                            : 'Verify & Delete'}
                     </button>
                   ) : (
                     <button
@@ -408,7 +473,7 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
                       {isLockingExisting ? (
                         <>
                           <Lock className="h-3.5 w-3.5" />
-                          {busy ? 'Encrypting...' : 'Lock Notebook'}
+                          {busy ? 'Encrypting...' : 'Lock Doc'}
                         </>
                       ) : mode === 'export' ? (
                         <>
@@ -418,7 +483,7 @@ export const UnlockNotebookModal: React.FC<UnlockNotebookModalProps> = ({
                       ) : (
                         <>
                           <LockOpen className="h-3.5 w-3.5" />
-                          {busy ? 'Unlocking...' : 'Unlock Notebook'}
+                          {busy ? 'Unlocking...' : 'Unlock Doc'}
                         </>
                       )}
                     </button>

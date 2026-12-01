@@ -11,9 +11,12 @@ import {
 } from './shortcuts';
 import { clampUiScale, DEFAULT_UI_SCALE } from './uiZoom';
 import {
+  createDefaultAreaFonts,
   DEFAULT_INTERFACE_FONT_ID,
   isValidInterfaceFontId,
+  sanitizeAreaFontsMap,
   sanitizeCustomFontName,
+  type WorkspaceAreaFontsMap,
 } from './uiFonts';
 
 const GEMINI_API_KEY_STORAGE_KEY = 'goodnotes_gemini_api_key';
@@ -36,6 +39,13 @@ export type DefaultZoomMode = 'fit-width' | '100';
 export type DefaultToolPreference = 'pan' | 'pen';
 export type CtrlScrollBehavior = 'smart' | 'gui-scale' | 'paper-zoom';
 export type EraserMode = 'precision' | 'stroke';
+export const FILL_GROW_OPTIONS = [0, 1, 2, 3, 4, 5, 6, 7] as const;
+export const DEFAULT_FILL_GROW = 1;
+
+export function clampFillGrow(val: number): number {
+  if (!Number.isFinite(val)) return DEFAULT_FILL_GROW;
+  return Math.max(0, Math.min(7, Math.round(val)));
+}
 export type AiProviderId = 'gemini' | 'grok' | 'openai' | 'anthropic' | 'custom';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3-flash';
@@ -158,6 +168,7 @@ export interface WorkspacePreferences {
   heroHeadline: string;
   interfaceFontId: string;
   interfaceCustomFont: string;
+  areaFonts: WorkspaceAreaFontsMap;
   defaultZoomMode: DefaultZoomMode;
   defaultTool: DefaultToolPreference;
   defaultPaperPattern: PaperPattern;
@@ -167,6 +178,8 @@ export interface WorkspacePreferences {
   uiScale: number;
   ctrlScrollBehavior: CtrlScrollBehavior;
   eraserMode: EraserMode;
+  fillGrow: number;
+  scribbleToEraseEnabled: boolean;
   activeAiProvider: AiProviderId;
   aiProviderModels: Record<AiProviderId, string>;
   aiCustomBaseUrl: string;
@@ -267,6 +280,7 @@ export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
   heroHeadline: DEFAULT_HERO_HEADLINE,
   interfaceFontId: DEFAULT_INTERFACE_FONT_ID,
   interfaceCustomFont: '',
+  areaFonts: createDefaultAreaFonts(),
   defaultZoomMode: '100',
   defaultTool: 'pen',
   defaultPaperPattern: 'ruled',
@@ -276,6 +290,8 @@ export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
   uiScale: DEFAULT_UI_SCALE,
   ctrlScrollBehavior: 'smart',
   eraserMode: 'precision',
+  fillGrow: DEFAULT_FILL_GROW,
+  scribbleToEraseEnabled: true,
   activeAiProvider: 'gemini',
   aiProviderModels: { ...DEFAULT_AI_PROVIDER_MODELS },
   aiCustomBaseUrl: AI_PROVIDER_META.custom.defaultBaseUrl!,
@@ -431,6 +447,7 @@ export function resolveActiveAiConfig(state: {
 export function sanitizeWorkspacePreferences(raw: unknown): WorkspacePreferences {
   const base: WorkspacePreferences = {
     ...DEFAULT_WORKSPACE_PREFERENCES,
+    areaFonts: createDefaultAreaFonts(),
     penSlots: DEFAULT_PEN_SLOTS.map((s) => ({ ...s })),
     aiProviderModels: { ...DEFAULT_AI_PROVIDER_MODELS },
     keyboardShortcuts: { ...DEFAULT_KEYBOARD_SHORTCUTS },
@@ -485,6 +502,13 @@ export function sanitizeWorkspacePreferences(raw: unknown): WorkspacePreferences
       base.interfaceFontId = obj.interfaceFontId;
     }
   }
+  base.areaFonts = sanitizeAreaFontsMap(
+    obj.areaFonts,
+    base.interfaceFontId,
+    base.interfaceCustomFont,
+  );
+  base.interfaceFontId = base.areaFonts.global.fontId || DEFAULT_INTERFACE_FONT_ID;
+  base.interfaceCustomFont = base.areaFonts.global.customFont;
   if (obj.defaultZoomMode === 'fit-width' || obj.defaultZoomMode === '100') {
     base.defaultZoomMode = obj.defaultZoomMode;
   }
@@ -515,6 +539,12 @@ export function sanitizeWorkspacePreferences(raw: unknown): WorkspacePreferences
   }
   if (obj.eraserMode === 'precision' || obj.eraserMode === 'stroke') {
     base.eraserMode = obj.eraserMode;
+  }
+  if (typeof obj.fillGrow === 'number' && Number.isFinite(obj.fillGrow)) {
+    base.fillGrow = clampFillGrow(obj.fillGrow);
+  }
+  if (typeof obj.scribbleToEraseEnabled === 'boolean') {
+    base.scribbleToEraseEnabled = obj.scribbleToEraseEnabled;
   }
   if (obj.activeAiProvider && VALID_AI_PROVIDERS.has(obj.activeAiProvider)) {
     base.activeAiProvider = obj.activeAiProvider;

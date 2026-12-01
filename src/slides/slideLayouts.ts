@@ -205,15 +205,13 @@ export function createSlideImageElement(
   slideH: number,
   zIndex: number,
 ): SlideImageElement {
-  const maxW = Math.round(slideW * 0.45);
-  const maxH = Math.round(slideH * 0.55);
-  const ratio = Math.min(
-    maxW / Math.max(1, img.naturalWidth),
-    maxH / Math.max(1, img.naturalHeight),
-    1,
-  );
-  const width = Math.max(80, Math.round(img.naturalWidth * ratio));
-  const height = Math.max(80, Math.round(img.naturalHeight * ratio));
+  const safeNatW = Math.max(1, img.naturalWidth);
+  const safeNatH = Math.max(1, img.naturalHeight);
+  const maxW = Math.max(1, Math.round(slideW * 0.72));
+  const maxH = Math.max(1, Math.round(slideH * 0.72));
+  const ratio = Math.min(maxW / safeNatW, maxH / safeNatH, 1);
+  const width = Math.max(1, Number((safeNatW * ratio).toFixed(2)));
+  const height = Math.max(1, Number((safeNatH * ratio).toFixed(2)));
 
   return {
     id: createId(),
@@ -222,16 +220,16 @@ export function createSlideImageElement(
     y: Math.round((slideH - height) / 2),
     width,
     height,
-    naturalWidth: img.naturalWidth,
-    naturalHeight: img.naturalHeight,
+    naturalWidth: safeNatW,
+    naturalHeight: safeNatH,
     crop: { x: 0, y: 0, width: 1, height: 1 },
-    borderRadius: 16,
+    borderRadius: 0,
     rotation: 0,
     opacity: 1,
     flipX: false,
     flipY: false,
-    objectFit: 'cover',
-    shadow: true,
+    objectFit: 'contain',
+    shadow: false,
     zIndex,
     dataUrl: img.dataUrl,
   };

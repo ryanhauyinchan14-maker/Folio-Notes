@@ -717,7 +717,7 @@ export const TextboxOverlay: React.FC<TextboxOverlayProps> = ({
                 e.stopPropagation();
                 return;
               }
-              if (e.button === 2 && !isSelected && (activeTool === 'pan' || activeTool === 'pen')) {
+              if (e.button === 2 && !isSelected) {
                 return;
               }
               if (e.button !== 0) {
@@ -820,7 +820,7 @@ export const TextboxOverlay: React.FC<TextboxOverlayProps> = ({
             onContextMenu={(e) => {
               if (spacePressed) return;
               if (!isSelected && !canInteractUnselected) return;
-              if (!isSelected && (activeTool === 'pan' || activeTool === 'pen')) {
+              if (!isSelected) {
                 e.preventDefault();
                 e.stopPropagation();
                 return;

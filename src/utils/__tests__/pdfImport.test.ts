@@ -107,7 +107,7 @@ describe('Offline PDF Import, Storage Lifecycle & Vault Encryption', () => {
     testDb.close();
   });
 
-  it('encrypts PDF binaries and pdfBackground inside Vault Lock and preserves pdfBackground during unlocked edits', async () => {
+  it('rejects Vault locking PDF canvas notebooks as Docs-only while preserving pdfBackground and strokes across reopen', async () => {
     const dbName = `test-db-pdf-vault-${Date.now()}`;
     const testDb = new GoodNotesDatabase(dbName);
     const repo = new NotesRepository(testDb);
@@ -141,25 +141,12 @@ describe('Offline PDF Import, Storage Lifecycle & Vault Encryption', () => {
       pageSpecs: [{ pageNumber: 1, paper: pdfViewportToPaperConfig(612, 792) }],
     });
 
-    await repo.lockNotebook(notebook.id, masterKey);
+    await expect(repo.lockNotebook(notebook.id, masterKey)).rejects.toThrow(/only available for Docs/i);
 
-    const rawLockedAsset = await testDb.pdfAssets.get(asset.id);
-    const rawLockedPage = await testDb.pages.get(pages[0].id);
-    expect(rawLockedAsset?.data).toBeNull();
-    expect(rawLockedAsset?.encryptedData?.cipherBuffer?.byteLength).toBeGreaterThan(0);
-    expect(rawLockedPage?.pdfBackground).toBeNull();
-    expect(rawLockedPage?.encryptedStrokes?.ciphertext).toBeTruthy();
+    const storedBytes = await repo.getPdfAssetData(asset.id);
+    expect(storedBytes).not.toBeNull();
+    expect(new Uint8Array(storedBytes!)).toEqual(origView);
 
-    await expect(repo.getPdfAssetData(asset.id)).rejects.toThrow();
-
-    const decryptedBytes = await repo.getPdfAssetData(asset.id, masterKey);
-    expect(decryptedBytes).not.toBeNull();
-    expect(new Uint8Array(decryptedBytes!)).toEqual(origView);
-
-    const unlockedLoaded = await repo.getNotebookWithPages(notebook.id, masterKey);
-    expect(unlockedLoaded?.pages[0].pdfBackground).toEqual({ assetId: asset.id, pageNumber: 1 });
-
-    // Edit strokes on locked PDF page while unlocked -> pdfBackground must be preserved at rest!
     await repo.savePageStrokes(
       notebook.id,
       pages[0].id,
@@ -180,22 +167,12 @@ describe('Offline PDF Import, Storage Lifecycle & Vault Encryption', () => {
         },
       ],
       undefined,
-      masterKey,
+      null,
     );
 
-    const rawAfterEdit = await testDb.pages.get(pages[0].id);
-    expect(rawAfterEdit?.pdfBackground).toBeNull();
-    const reopened = await repo.getNotebookWithPages(notebook.id, masterKey);
+    const reopened = await repo.getNotebookWithPages(notebook.id);
     expect(reopened?.pages[0].strokes).toHaveLength(1);
     expect(reopened?.pages[0].pdfBackground).toEqual({ assetId: asset.id, pageNumber: 1 });
-
-    // Remove Vault Lock permanently -> plaintext asset bytes and pdfBackground restored
-    await repo.removeNotebookLock(notebook.id, masterKey);
-    const unsealedAsset = await testDb.pdfAssets.get(asset.id);
-    const unsealedPage = await testDb.pages.get(pages[0].id);
-    expect(unsealedAsset?.encryptedData).toBeNull();
-    expect(new Uint8Array(unsealedAsset!.data as ArrayBuffer)).toEqual(origView);
-    expect(unsealedPage?.pdfBackground).toEqual({ assetId: asset.id, pageNumber: 1 });
 
     testDb.close();
   });

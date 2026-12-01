@@ -158,12 +158,16 @@ describe('Milestone 3: Canva-style Slides Mode & Custom Dimensions', () => {
     });
     expect(container.querySelector('[data-testid="slides-present-mode"]')).toBeNull();
 
-    // 5) Vault encryption round-trip preserves slides, elements & speakerNotes
+    // 5) Vault Lock is Docs-only (rejects Slides decks), while normal close/reopen preserves slides, elements & speakerNotes
     const recoveryKey = generateRecoveryKey();
     await act(async () => {
       await useAppStore.getState().closeNotebook();
-      await useAppStore.getState().setupVaultAndMaybeLockNotebook('slides-pass-99', recoveryKey, deckId);
-      await useAppStore.getState().unlockNotebookWithPassword(deckId, 'slides-pass-99', 'open');
+    });
+    await expect(
+      useAppStore.getState().setupVaultAndMaybeLockNotebook('slides-pass-99', recoveryKey, deckId),
+    ).rejects.toThrow(/only available for Docs/i);
+    await act(async () => {
+      await useAppStore.getState().openNotebook(deckId);
     });
     expect(useAppStore.getState().pages).toHaveLength(2);
     expect(useAppStore.getState().pages[0].paper.width).toBe(1080);

@@ -106,6 +106,7 @@ export const HomeShelf: React.FC = () => {
   const togglePinNotebook = useAppStore((s) => s.togglePinNotebook);
   const duplicateNotebook = useAppStore((s) => s.duplicateNotebook);
   const deleteNotebook = useAppStore((s) => s.deleteNotebook);
+  const deleteNotebooks = useAppStore((s) => s.deleteNotebooks);
   const deleteFolder = useAppStore((s) => s.deleteFolder);
   const trashedNotebooks = useAppStore((s) => s.trashedNotebooks);
   const restoreTrashedNotebook = useAppStore((s) => s.restoreTrashedNotebook);
@@ -138,6 +139,10 @@ export const HomeShelf: React.FC = () => {
   const [flashcardsOpen, setFlashcardsOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedNotebookIds, setSelectedNotebookIds] = useState<Set<string>>(() => new Set());
+  const [massDeleting, setMassDeleting] = useState(false);
+  const lastSelectedNotebookIdRef = useRef<string | null>(null);
   const [confirmEmptyShelfTrash, setConfirmEmptyShelfTrash] = useState(false);
   const [allFolders, setAllFolders] = useState<Folder[]>([]);
   const [allNotebooks, setAllNotebooks] = useState<Notebook[]>([]);
@@ -146,9 +151,17 @@ export const HomeShelf: React.FC = () => {
   const [unlockModalState, setUnlockModalState] = useState<{
     open: boolean;
     notebook: Notebook | null;
+    notebooks?: Notebook[];
     folder?: Folder | null;
-    mode: 'open' | 'remove-lock' | 'lock-existing' | 'export' | 'delete' | 'delete-folder';
-  }>({ open: false, notebook: null, folder: null, mode: 'open' });
+    mode:
+      | 'open'
+      | 'remove-lock'
+      | 'lock-existing'
+      | 'export'
+      | 'delete'
+      | 'delete-folder'
+      | 'delete-many';
+  }>({ open: false, notebook: null, notebooks: [], folder: null, mode: 'open' });
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const shelfDragDepthRef = useRef(0);
@@ -444,6 +457,9 @@ export const HomeShelf: React.FC = () => {
 
   const handleLockActionFromMenu = (notebook: Notebook) => {
     setOpenMenuId(null);
+    if (!notebook.isLocked && notebook.mode !== 'notes') {
+      return;
+    }
     if (notebook.isLocked) {
       setUnlockModalState({ open: true, notebook, folder: null, mode: 'remove-lock' });
       return;
@@ -621,9 +637,158 @@ export const HomeShelf: React.FC = () => {
     () => filteredNotebooks.filter((n) => !n.pinned),
     [filteredNotebooks],
   );
+  const orderedVisibleNotebooks = useMemo(
+    () => [...pinnedNotebooks, ...libraryNotebooks],
+    [pinnedNotebooks, libraryNotebooks],
+  );
+  const selectedNotebooksList = useMemo(
+    () => notebooks.filter((n) => selectedNotebookIds.has(n.id)),
+    [notebooks, selectedNotebookIds],
+  );
+  const allVisibleSelected = useMemo(
+    () =>
+      orderedVisibleNotebooks.length > 0 &&
+      orderedVisibleNotebooks.every((n) => selectedNotebookIds.has(n.id)),
+    [orderedVisibleNotebooks, selectedNotebookIds],
+  );
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedNotebookIds(new Set());
+    lastSelectedNotebookIdRef.current = null;
+  }, []);
+
+  const toggleSelectionMode = useCallback(() => {
+    setOpenMenuId(null);
+    setSelectionMode((prev) => {
+      if (prev) {
+        setSelectedNotebookIds(new Set());
+        lastSelectedNotebookIdRef.current = null;
+        return false;
+      }
+      return true;
+    });
+  }, []);
+
+  const handleToggleSelectNotebook = useCallback(
+    (notebookId: string, shiftKey: boolean) => {
+      const anchorId = lastSelectedNotebookIdRef.current;
+      const rangeIds = (() => {
+        if (!shiftKey || !anchorId) return null;
+        const anchorIdx = orderedVisibleNotebooks.findIndex((n) => n.id === anchorId);
+        const targetIdx = orderedVisibleNotebooks.findIndex((n) => n.id === notebookId);
+        if (anchorIdx === -1 || targetIdx === -1) return null;
+        const start = Math.min(anchorIdx, targetIdx);
+        const end = Math.max(anchorIdx, targetIdx);
+        return orderedVisibleNotebooks.slice(start, end + 1).map((n) => n.id);
+      })();
+
+      setSelectedNotebookIds((prev) => {
+        const next = new Set(prev);
+        if (rangeIds) {
+          for (const id of rangeIds) {
+            next.add(id);
+          }
+          return next;
+        }
+        if (next.has(notebookId)) {
+          next.delete(notebookId);
+        } else {
+          next.add(notebookId);
+        }
+        return next;
+      });
+      lastSelectedNotebookIdRef.current = notebookId;
+    },
+    [orderedVisibleNotebooks],
+  );
+
+  const handleToggleSelectAllVisible = useCallback(() => {
+    if (allVisibleSelected) {
+      setSelectedNotebookIds(new Set());
+      lastSelectedNotebookIdRef.current = null;
+      return;
+    }
+    setSelectedNotebookIds(new Set(orderedVisibleNotebooks.map((n) => n.id)));
+  }, [allVisibleSelected, orderedVisibleNotebooks]);
+
+  const handleMassDeleteSelected = useCallback(async () => {
+    if (selectedNotebooksList.length === 0 || massDeleting) return;
+    if (selectedNotebooksList.some((n) => Boolean(n.isLocked))) {
+      setUnlockModalState({
+        open: true,
+        notebook: null,
+        notebooks: selectedNotebooksList,
+        folder: null,
+        mode: 'delete-many',
+      });
+      return;
+    }
+    setMassDeleting(true);
+    try {
+      await deleteNotebooks(selectedNotebooksList.map((n) => n.id));
+      exitSelectionMode();
+    } finally {
+      setMassDeleting(false);
+    }
+  }, [deleteNotebooks, exitSelectionMode, massDeleting, selectedNotebooksList]);
+
+  useEffect(() => {
+    exitSelectionMode();
+  }, [currentFolderId, exitSelectionMode]);
+
+  useEffect(() => {
+    const validIds = new Set(notebooks.map((n) => n.id));
+    setSelectedNotebookIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [notebooks]);
+
+  useEffect(() => {
+    if (!selectionMode) return;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const modalBlocking =
+        commandPaletteOpen ||
+        folderModalOpen ||
+        notebookModalOpen ||
+        templatesOpen ||
+        settingsOpen ||
+        flashcardsOpen ||
+        vaultSetupOpen ||
+        unlockModalState.open ||
+        exportState.open;
+      if (modalBlocking) return;
+      e.preventDefault();
+      exitSelectionMode();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [
+    selectionMode,
+    commandPaletteOpen,
+    folderModalOpen,
+    notebookModalOpen,
+    templatesOpen,
+    settingsOpen,
+    flashcardsOpen,
+    vaultSetupOpen,
+    unlockModalState.open,
+    exportState.open,
+    exitSelectionMode,
+  ]);
 
   const renderNotebookCard = (notebook: Notebook, idx: number) => {
-    const menuOpen = openMenuId === `nb-${notebook.id}`;
+    const menuOpen = !selectionMode && openMenuId === `nb-${notebook.id}`;
     const trimmedQ = query.trim();
     const matchExcerpt =
       trimmedQ &&
@@ -640,8 +805,11 @@ export const HomeShelf: React.FC = () => {
         matchExcerpt={matchExcerpt}
         menuOpen={menuOpen}
         opening={openingNotebookId === notebook.id}
+        selectionMode={selectionMode}
+        selected={selectedNotebookIds.has(notebook.id)}
         onOpen={handleNotebookCardClick}
         onToggleMenu={handleToggleNotebookMenu}
+        onToggleSelect={handleToggleSelectNotebook}
         onSelectTag={(tag) =>
           setSelectedTag((prev) => (prev?.toLowerCase() === tag.toLowerCase() ? null : tag))
         }
@@ -672,23 +840,26 @@ export const HomeShelf: React.FC = () => {
                   </>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => handleLockActionFromMenu(notebook)}
-                className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
-              >
-                {notebook.isLocked ? (
-                  <>
-                    <LockOpen className="h-3.5 w-3.5 text-[var(--state-warning)]" />
-                    Unlock / Remove Lock
-                  </>
-                ) : (
-                  <>
-                    <Lock className="h-3.5 w-3.5 text-[var(--navy-600)]" />
-                    Lock Notebook
-                  </>
-                )}
-              </button>
+              {(notebook.mode === 'notes' || notebook.isLocked) && (
+                <button
+                  type="button"
+                  data-testid="notebook-card-lock-btn"
+                  onClick={() => handleLockActionFromMenu(notebook)}
+                  className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
+                >
+                  {notebook.isLocked ? (
+                    <>
+                      <LockOpen className="h-3.5 w-3.5 text-[var(--state-warning)]" />
+                      Unlock / Remove Lock
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-3.5 w-3.5 text-[var(--navy-600)]" />
+                      Lock Doc
+                    </>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -873,6 +1044,7 @@ export const HomeShelf: React.FC = () => {
 
   return (
     <div
+      data-folio-font-area="shelf"
       className="relative flex min-h-screen flex-col overflow-x-clip bg-[var(--surface-canvas)] text-[var(--navy-900)] md:flex-row"
       onClick={() => {
         if (openMenuId) setOpenMenuId(null);
@@ -1267,6 +1439,28 @@ export const HomeShelf: React.FC = () => {
                   <span>Import .folio</span>
                 </button>
 
+                <button
+                  type="button"
+                  data-testid="shelf-mass-delete-toggle-btn"
+                  aria-label={
+                    selectionMode ? 'Exit mass delete selection' : 'Select notebooks to delete'
+                  }
+                  aria-pressed={selectionMode}
+                  title={
+                    selectionMode
+                      ? 'Exit select-to-delete mode (Esc)'
+                      : 'Select notebooks to delete'
+                  }
+                  onClick={toggleSelectionMode}
+                  className={`folio-press inline-flex h-8 w-8 items-center justify-center rounded-full border shadow-2xs backdrop-blur-md transition ${
+                    selectionMode
+                      ? 'border-[var(--state-danger-border)] bg-[var(--state-danger-bg)] text-[var(--state-danger-text)] ring-2 ring-[var(--crimson-glow)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)]/92 text-[var(--navy-600)] hover:border-[var(--state-danger-border)] hover:bg-[var(--state-danger-bg)] hover:text-[var(--state-danger-text)]'
+                  }`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+
                 {canInstallPwa && (
                   <button
                     type="button"
@@ -1335,6 +1529,65 @@ export const HomeShelf: React.FC = () => {
               </select>
             </div>
           </div>
+
+          {/* Sticky Google Photos-Style Selection Action Bar */}
+          {selectionMode && (
+            <div
+              data-testid="mass-delete-action-bar"
+              className="folio-glass-surface sticky top-3 z-30 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--crimson-border)] bg-[var(--surface-elevated)]/95 px-4 py-2.5 shadow-[var(--shadow-popover)]"
+            >
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  data-testid="mass-delete-cancel-btn"
+                  aria-label="Cancel selection"
+                  onClick={exitSelectionMode}
+                  className="folio-press rounded-lg p-1 text-[var(--navy-600)] hover:bg-[var(--surface-tint)] hover:text-[var(--navy-900)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+                <span
+                  data-testid="mass-delete-count"
+                  className="text-xs font-bold text-[var(--navy-900)] tabular-nums"
+                >
+                  {selectedNotebooksList.length === 0
+                    ? 'Select notebooks to delete'
+                    : `${selectedNotebooksList.length} selected`}
+                </span>
+                <span className="hidden text-[11px] font-medium text-[var(--navy-600)] sm:inline">
+                  Shift+click to select range
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="mass-delete-select-all-btn"
+                  disabled={orderedVisibleNotebooks.length === 0}
+                  onClick={handleToggleSelectAllVisible}
+                  className="folio-btn-secondary folio-press rounded-xl px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {allVisibleSelected ? 'Deselect All' : 'Select All'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="mass-delete-confirm-btn"
+                  disabled={selectedNotebooksList.length === 0 || massDeleting}
+                  onClick={() => void handleMassDeleteSelected()}
+                  className="folio-btn-danger folio-press inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>
+                    {massDeleting
+                      ? 'Deleting…'
+                      : selectedNotebooksList.length > 0
+                        ? `Delete (${selectedNotebooksList.length})`
+                        : 'Delete'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Import / Status Banner */}
           {importNotice && (
@@ -1922,8 +2175,10 @@ export const HomeShelf: React.FC = () => {
       <UnlockNotebookModal
         open={unlockModalState.open}
         notebook={unlockModalState.notebook}
+        notebooks={unlockModalState.notebooks}
         folder={unlockModalState.folder ?? null}
         mode={unlockModalState.mode}
+        onBatchDeleted={exitSelectionMode}
         onUnlockedForExport={(unlockedNotebook, unlockedPages, pdfAssets) => {
           setExportState({
             open: true,

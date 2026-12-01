@@ -2,6 +2,47 @@ import type { PageImage, PaperConfig } from '../types/notes';
 import { createId } from './id';
 
 export const MAX_IMAGE_LONGEST_EDGE = 6144;
+export const MAX_BOUNDED_PAGE_BACKING_DIMENSION = 6144;
+
+export function computeBoundedPageBacking(params: {
+  paperWidth: number;
+  paperHeight: number;
+  zoom: number;
+  dpr: number;
+  hasPhotoImages: boolean;
+}): {
+  effectiveDpr: number;
+  renderScale: number;
+  isOversizedPage: boolean;
+  backingWidth: number;
+  backingHeight: number;
+} {
+  const safeW = Math.max(1, params.paperWidth);
+  const safeH = Math.max(1, params.paperHeight);
+  const safeZoom = Math.max(0.05, params.zoom || 1);
+  const baseDpr = Math.min(3, Math.max(1, params.dpr || 1));
+  const effectiveDpr = params.hasPhotoImages
+    ? Math.min(3, Math.max(baseDpr, 2))
+    : baseDpr;
+  const rawScale = effectiveDpr * safeZoom;
+  const rawBackingW = safeW * rawScale;
+  const rawBackingH = safeH * rawScale;
+  const isOversizedPage =
+    rawBackingW > MAX_BOUNDED_PAGE_BACKING_DIMENSION ||
+    rawBackingH > MAX_BOUNDED_PAGE_BACKING_DIMENSION;
+  const maxAllowed = Math.min(
+    MAX_BOUNDED_PAGE_BACKING_DIMENSION / safeW,
+    MAX_BOUNDED_PAGE_BACKING_DIMENSION / safeH,
+  );
+  const renderScale = Math.min(rawScale, maxAllowed);
+  return {
+    effectiveDpr,
+    renderScale,
+    isOversizedPage,
+    backingWidth: Math.max(1, Math.round(safeW * renderScale)),
+    backingHeight: Math.max(1, Math.round(safeH * renderScale)),
+  };
+}
 
 const SUPPORTED_EXTENSIONS = /\.(png|jpe?g|webp|gif)$/i;
 
@@ -103,17 +144,25 @@ export function buildPlacedPageImage(params: {
     zIndex,
     unbounded = false,
   } = params;
-  const maxW = unbounded ? 960 : paper.width * 0.5;
-  const maxH = unbounded ? 720 : paper.height * 0.6;
-  const fitScale = Math.min(maxW / naturalWidth, maxH / naturalHeight, 1);
+  const safeNatW = Math.max(1, naturalWidth);
+  const safeNatH = Math.max(1, naturalHeight);
+  const maxW = unbounded
+    ? 960
+    : Math.max(1, Math.min(paper.width * 0.85, Math.max(paper.width * 0.5, paper.width - 32)));
+  const maxH = unbounded
+    ? 720
+    : Math.max(1, Math.min(paper.height * 0.72, Math.max(paper.height * 0.6, paper.height - 32)));
+  const fitScale = Math.min(maxW / safeNatW, maxH / safeNatH, 1);
 
-  const width = Math.max(40, Math.round(naturalWidth * fitScale));
-  const height = Math.max(40, Math.round(naturalHeight * fitScale));
+  const width = Math.max(1, Number((safeNatW * fitScale).toFixed(2)));
+  const height = Math.max(1, Number((safeNatH * fitScale).toFixed(2)));
 
-  const rawX = Math.round(centerX - width / 2);
-  const rawY = Math.round(centerY - height / 2);
-  const x = unbounded ? rawX : Math.max(8, Math.min(paper.width - width - 8, rawX));
-  const y = unbounded ? rawY : Math.max(8, Math.min(paper.height - height - 8, rawY));
+  const rawX = Number((centerX - width / 2).toFixed(2));
+  const rawY = Number((centerY - height / 2).toFixed(2));
+  const padX = Math.min(8, Math.max(0, (paper.width - width) / 2));
+  const padY = Math.min(8, Math.max(0, (paper.height - height) / 2));
+  const x = unbounded ? rawX : Math.max(padX, Math.min(paper.width - width - padX, rawX));
+  const y = unbounded ? rawY : Math.max(padY, Math.min(paper.height - height - padY, rawY));
 
   const now = Date.now();
   return {

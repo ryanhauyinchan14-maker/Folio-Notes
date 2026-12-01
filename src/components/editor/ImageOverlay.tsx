@@ -101,7 +101,10 @@ export const ImageOverlay: React.FC<ImageOverlayProps> = ({
   } | null>(null);
 
   const images = useMemo(
-    () => [...(page.images ?? [])].sort((a, b) => a.zIndex - b.zIndex),
+    () =>
+      [...(page.images ?? [])]
+        .filter((im) => !im.isFill)
+        .sort((a, b) => a.zIndex - b.zIndex),
     [page.images],
   );
   const selectedSet = useMemo(() => new Set(selectedImageIds), [selectedImageIds]);
@@ -518,7 +521,7 @@ export const ImageOverlay: React.FC<ImageOverlayProps> = ({
               if (e.button === 1) return;
               if (spacePressed) return;
               if (!isSelected && !canInteractUnselected) return;
-              if (e.button === 2 && !isSelected && (activeTool === 'pan' || activeTool === 'pen')) {
+              if (e.button === 2 && !isSelected) {
                 return;
               }
               if (e.button !== 0) {
@@ -578,7 +581,7 @@ export const ImageOverlay: React.FC<ImageOverlayProps> = ({
             onContextMenu={(e) => {
               if (spacePressed) return;
               if (!isSelected && !canInteractUnselected) return;
-              if (!isSelected && (activeTool === 'pan' || activeTool === 'pen')) {
+              if (!isSelected) {
                 e.preventDefault();
                 e.stopPropagation();
                 return;

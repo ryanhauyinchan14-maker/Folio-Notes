@@ -425,11 +425,15 @@ describe('Folio Studio v2.2.0 — Studio Unifiers', () => {
       cover,
       paper: { ...DEFAULT_PAPER_CONFIG },
     });
-    await useAppStore.getState().setupVaultAndMaybeLockNotebook(
-      'StrongPass#220',
-      'RECOVERY-KEY-SKETCH-LOCK',
-      lockedSketch.id,
-    );
+    await expect(
+      useAppStore.getState().setupVaultAndMaybeLockNotebook(
+        'StrongPass#220',
+        'RECOVERY-KEY-SKETCH-LOCK',
+        lockedSketch.id,
+      ),
+    ).rejects.toThrow(/only available for Docs/i);
+    // Simulate a legacy locked board to verify InsertSketchModal defense-in-depth filtering
+    await db.notebooks.update(lockedSketch.id, { isLocked: true });
 
     await useAppStore.getState().refreshShelf();
     const onInsertMock = vi.fn();

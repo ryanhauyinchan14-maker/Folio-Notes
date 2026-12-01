@@ -131,6 +131,10 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  [data-folio-font-area] {
+    font-family: var(--font-sans);
+  }
+
   button:focus-visible,
   a:focus-visible,
   select:focus-visible {
@@ -397,19 +401,21 @@ kbd {
   --state-success-text: #277f2e;
 
   --glass-accent-bg:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.14) 52%, rgba(47, 155, 56, 0.06) 100%),
-    linear-gradient(132deg, #e2fde2 0%, #b9f6ba 56%, #8fee90 100%);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.12) 45%, rgba(28, 36, 15, 0.16) 100%),
+    radial-gradient(105% 140% at 92% 10%, rgba(255, 252, 240, 0.72) 0%, rgba(242, 234, 206, 0.30) 42%, rgba(242, 234, 206, 0) 74%),
+    linear-gradient(130deg, #3c4b22 0%, #566a33 50%, #8b985f 82%, #e6dec2 100%);
   --glass-accent-bg-hover:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.18) 52%, rgba(47, 155, 56, 0.08) 100%),
-    linear-gradient(132deg, #d7fcd7 0%, #aaf3ab 56%, #7fe681 100%);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.54) 0%, rgba(255, 255, 255, 0.16) 45%, rgba(24, 31, 13, 0.14) 100%),
+    radial-gradient(105% 140% at 92% 10%, rgba(255, 253, 244, 0.80) 0%, rgba(246, 239, 214, 0.36) 44%, rgba(246, 239, 214, 0) 76%),
+    linear-gradient(130deg, #32401b 0%, #4b5e2b 48%, #808f54 80%, #efe7cc 100%);
   --glass-accent-shadow:
-    inset 0 0 0 1px rgba(47, 155, 56, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82),
-    0 2px 8px -2px rgba(47, 155, 56, 0.18);
+    inset 0 0 0 1px rgba(245, 239, 220, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.68),
+    0 4px 12px -2px rgba(52, 65, 29, 0.34);
   --glass-accent-shadow-hover:
-    inset 0 0 0 1px rgba(47, 155, 56, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88),
-    0 4px 12px -2px rgba(47, 155, 56, 0.24);
+    inset 0 0 0 1px rgba(255, 252, 240, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 6px 16px -2px rgba(46, 58, 25, 0.42);
 }
 
 .folio-glassy-gradient-bar {
@@ -640,10 +646,11 @@ kbd {
 .folio-slides-theme .folio-btn-navy,
 .folio-slides-theme .folio-glass-badge {
   background: var(--glass-accent-bg);
-  color: #112612;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+  font-weight: 700;
+  text-shadow: 0 1px 2px rgba(26, 34, 14, 0.46);
   box-shadow: var(--glass-accent-shadow);
-  border-color: rgba(47, 155, 56, 0.24);
+  border-color: rgba(58, 72, 34, 0.34);
 }
 
 .folio-slides-theme .folio-glass-active:hover:not(:disabled),
@@ -654,23 +661,26 @@ kbd {
 
 .folio-slides-theme .folio-btn-crimson {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.06) 52%, rgba(47, 155, 56, 0.10) 100%),
-    linear-gradient(132deg, #bdf6be 0%, #89ec8a 56%, #62d164 100%);
-  color: #0e210f;
+    linear-gradient(180deg, rgba(255, 255, 255, 0.50) 0%, rgba(255, 255, 255, 0.12) 45%, rgba(22, 29, 12, 0.20) 100%),
+    radial-gradient(108% 145% at 90% 10%, rgba(255, 252, 240, 0.74) 0%, rgba(244, 236, 208, 0.30) 44%, rgba(244, 236, 208, 0) 76%),
+    linear-gradient(130deg, #313f1b 0%, #4b5e2b 50%, #7f8f53 84%, #ebe3c6 100%);
+  color: #ffffff;
   font-weight: 800;
-  border: 1px solid rgba(47, 155, 56, 0.34);
+  text-shadow: 0 1px 2px rgba(22, 30, 12, 0.48);
+  border: 1px solid rgba(49, 63, 27, 0.42);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.68),
-    0 3px 10px -2px rgba(47, 155, 56, 0.26);
+    inset 0 1px 0 rgba(255, 255, 255, 0.74),
+    0 5px 14px -2px rgba(49, 63, 27, 0.40);
 }
 
 .folio-slides-theme .folio-btn-crimson:hover:not(:disabled) {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0.08) 52%, rgba(47, 155, 56, 0.10) 100%),
-    linear-gradient(132deg, #ccf9cd 0%, #98f199 56%, #71dc73 100%);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0.16) 45%, rgba(20, 27, 10, 0.16) 100%),
+    radial-gradient(108% 145% at 90% 10%, rgba(255, 254, 246, 0.82) 0%, rgba(248, 241, 218, 0.36) 46%, rgba(248, 241, 218, 0) 78%),
+    linear-gradient(130deg, #293616 0%, #425424 50%, #76864b 82%, #f3ebd0 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.74),
-    0 4px 12px -2px rgba(47, 155, 56, 0.30);
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    0 6px 16px -2px rgba(41, 54, 22, 0.46);
 }
 
 .folio-slides-theme .folio-btn-secondary {
@@ -1242,6 +1252,19 @@ kbd {
 .folio-notes-prose img.ProseMirror-selectednode {
   outline: 2px solid var(--crimson-500);
   outline-offset: 2px;
+}
+
+.folio-notes-prose .folio-search-match {
+  background-color: rgba(250, 204, 21, 0.38);
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.folio-notes-prose .folio-search-match-active {
+  background-color: rgba(253, 110, 136, 0.42);
+  outline: 1.5px solid var(--crimson-500);
+  border-radius: 3px;
 }
 
 .folio-notes-math-block {

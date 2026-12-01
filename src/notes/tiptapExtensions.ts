@@ -11,6 +11,7 @@ import { Color, FontFamily, FontSize, LineHeight, TextStyle } from '@tiptap/exte
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import katex from 'katex';
+import { NotesSearchExtension } from './searchExtension';
 
 export interface WikiLinkEventDetail {
   targetId: string;
@@ -303,5 +304,6 @@ export function createNotesExtensions() {
     CalloutBlock,
     MathBlock,
     WikiLink,
+    NotesSearchExtension,
   ];
 }

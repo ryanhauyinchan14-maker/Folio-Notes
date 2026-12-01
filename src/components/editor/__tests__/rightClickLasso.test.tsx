@@ -69,7 +69,7 @@ function makeStroke(id: string, x1: number, y1: number, x2: number, y2: number):
   };
 }
 
-describe('v1.4.16 Right-click-hold temporary Lasso in Pen & Select vs selected element context menu', () => {
+describe('Right-click-hold temporary Lasso across ALL tools vs selected element context menu', () => {
   let container: HTMLDivElement;
   let root: Root;
   const origImage = globalThis.Image;
@@ -371,22 +371,68 @@ describe('v1.4.16 Right-click-hold temporary Lasso in Pen & Select vs selected e
     expect(imgMenu?.textContent).toContain('Crop Photo');
   });
 
-  it('does not trigger right-click lasso in Highlighter mode', async () => {
+  it('activates temporary Lasso while holding right click across Highlighter, Eraser, Fill, Eyedropper & Lasso modes and restores the active tool', async () => {
     await act(async () => {
       root.render(<NotebookEditor />);
     });
 
+    const pageId = useAppStore.getState().activePageId!;
+    const stroke = makeStroke('s-all-tools', 150, 150, 230, 150);
     await act(async () => {
-      useAppStore.getState().setActiveTool('highlighter');
+      useAppStore.getState().commitNewStroke(pageId, stroke);
     });
 
     const canvas = container.querySelector<HTMLCanvasElement>('[data-testid="active-canvas-1"]')!;
-    await act(async () => {
-      dispatchPointer(canvas, 'pointerdown', { clientX: 200, clientY: 200, button: 2 });
-    });
-    expect(canvas.dataset.rightClickLasso).toBe('false');
-    await act(async () => {
-      dispatchPointer(window, 'pointerup', { clientX: 200, clientY: 200, button: 2, buttons: 0 });
-    });
+    const lassoBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="Lasso"]')!;
+
+    const toolLabels = {
+      highlighter: 'Highlighter',
+      eraser: 'Eraser',
+      fill: 'Fill',
+      eyedropper: 'Eyedropper',
+      lasso: 'Lasso',
+    } as const;
+
+    for (const [tool, ariaLabel] of Object.entries(toolLabels) as Array<
+      [keyof typeof toolLabels, string]
+    >) {
+      await act(async () => {
+        useAppStore.getState().clearSelection();
+        useAppStore.getState().setActiveTool(tool);
+      });
+
+      const activeBtn = () =>
+        container.querySelector<HTMLButtonElement>(`button[aria-label="${ariaLabel}"]`)!;
+      expect(activeBtn().getAttribute('aria-pressed')).toBe('true');
+
+      await act(async () => {
+        dispatchPointer(canvas, 'pointerdown', { clientX: 140, clientY: 145, button: 2 });
+      });
+      expect(canvas.dataset.rightClickLasso).toBe('true');
+      expect(lassoBtn().getAttribute('aria-pressed')).toBe('true');
+      expect(useAppStore.getState().activeTool).toBe(tool);
+
+      await act(async () => {
+        dispatchPointer(window, 'pointermove', { clientX: 250, clientY: 120, button: 2 });
+        dispatchPointer(window, 'pointermove', { clientX: 250, clientY: 185, button: 2 });
+        dispatchPointer(window, 'pointermove', { clientX: 130, clientY: 185, button: 2 });
+        dispatchPointer(window, 'pointermove', { clientX: 130, clientY: 120, button: 2 });
+      });
+
+      await act(async () => {
+        dispatchPointer(window, 'pointerup', { clientX: 130, clientY: 120, button: 2, buttons: 0 });
+      });
+      let trailingMenuEv!: MouseEvent;
+      await act(async () => {
+        trailingMenuEv = dispatchContextMenu(canvas, { clientX: 130, clientY: 120 });
+      });
+
+      expect(trailingMenuEv.defaultPrevented).toBe(true);
+      expect(canvas.dataset.rightClickLasso).toBe('false');
+      expect(useAppStore.getState().activeTool).toBe(tool);
+      expect(activeBtn().getAttribute('aria-pressed')).toBe('true');
+      expect(container.querySelector('[data-testid="canvas-context-menu"]')).toBeNull();
+      expect(useAppStore.getState().lassoSelection?.strokeIds).toEqual(['s-all-tools']);
+    }
   });
 });

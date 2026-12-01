@@ -22,6 +22,7 @@ interface UnifiedSelectionOverlayProps {
   onStrokeScalePreview?: (
     preview: {
       strokeIds: string[];
+      imageIds: string[];
       originBounds: BoundingBox;
       targetBounds: BoundingBox;
     } | null,
@@ -65,6 +66,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
     originBounds: BoundingBox;
     targetBounds: BoundingBox;
     strokeIds: string[];
+    imageIds: string[];
     startClientX: number;
     startClientY: number;
   } | null>(null);
@@ -84,10 +86,15 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
     [page, selection],
   );
 
-  // Single ungrouped Textbox or single ungrouped Image is handled directly by its own overlay
+  // Single ungrouped Textbox or single ungrouped Photo Image is handled directly by its own overlay
+  const singleSelectedPhoto =
+    summary.totalCount === 1 && summary.imageCount === 1
+      ? (page.images ?? []).find((im) => im.id === selection.imageIds[0])
+      : null;
   const handledBySingleElementOverlay =
     summary.totalCount === 1 &&
-    (summary.textboxCount === 1 || summary.imageCount === 1);
+    (summary.textboxCount === 1 ||
+      (summary.imageCount === 1 && !singleSelectedPhoto?.isFill));
 
   if (
     activeTextboxId ||
@@ -99,12 +106,9 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
     return null;
   }
 
-  const isStrokesOnly =
-    summary.strokeCount > 0 &&
-    summary.textboxCount === 0 &&
-    summary.imageCount === 0;
+  const isDrawingOnly = summary.isDrawingOnly;
   const activeBounds = liveScaleBounds ?? summary.combinedBounds;
-  const pad = isStrokesOnly ? 8 : summary.textboxCount > 0 ? 10 : 6;
+  const pad = isDrawingOnly ? 8 : summary.textboxCount > 0 ? 10 : 6;
   const dxCur = liveDragOffset?.dx ?? 0;
   const dyCur = liveDragOffset?.dy ?? 0;
 
@@ -222,7 +226,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
           pt.y >= im.y - 4 &&
           pt.y <= im.y + im.height + 4,
       );
-    if (hitImg && !hitImg.locked) {
+    if (hitImg && !hitImg.locked && !hitImg.isFill) {
       e.stopPropagation();
       setCroppingImageId(hitImg.id);
     }
@@ -232,7 +236,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
     e: React.PointerEvent<HTMLButtonElement>,
     corner: CornerKey,
   ) => {
-    if (e.button !== 0 || summary.anyLocked || !isStrokesOnly) return;
+    if (e.button !== 0 || summary.anyLocked || !isDrawingOnly) return;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -244,6 +248,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
       originBounds: ob,
       targetBounds: ob,
       strokeIds: selection.strokeIds,
+      imageIds: selection.imageIds,
       startClientX: e.clientX,
       startClientY: e.clientY,
     };
@@ -307,6 +312,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
     );
     onStrokeScalePreview?.({
       strokeIds: st.strokeIds,
+      imageIds: st.imageIds,
       originBounds: ob,
       targetBounds: nextTarget,
     });
@@ -325,7 +331,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
     const dw = Math.abs((tb.maxX - tb.minX) - (ob.maxX - ob.minX));
     const dh = Math.abs((tb.maxY - tb.minY) - (ob.maxY - ob.minY));
     if (dw >= 1 || dh >= 1) {
-      commitStrokeScale(page.id, st.strokeIds, ob, tb);
+      commitStrokeScale(page.id, st.strokeIds, ob, tb, st.imageIds);
     }
   };
 
@@ -348,7 +354,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
 
   return (
     <div
-      data-testid={isStrokesOnly ? 'lasso-selection-box' : 'multi-selection-box'}
+      data-testid={isDrawingOnly ? 'lasso-selection-box' : 'multi-selection-box'}
       data-group-selected={summary.isSingleGroup ? 'true' : 'false'}
       data-locked={summary.anyLocked ? 'true' : 'false'}
       data-off-page-drag={isOffPageDrag ? 'true' : 'false'}
@@ -362,7 +368,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
           pageId: page.id,
           clientX: e.clientX,
           clientY: e.clientY,
-          targetType: isStrokesOnly ? 'lasso' : 'selection',
+          targetType: isDrawingOnly ? 'lasso' : 'selection',
         });
       }}
       style={{
@@ -388,7 +394,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
       }`}
     >
       {/* Stroke scale corner handles OR subtle corner indicators */}
-      {isStrokesOnly && !summary.anyLocked ? (
+      {isDrawingOnly && !summary.anyLocked ? (
         corners.map((c) => (
           <button
             key={c.key}

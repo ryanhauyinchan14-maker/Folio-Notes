@@ -204,16 +204,18 @@ describe('Procreate Studio Engines, Layers & Popovers', () => {
     // Wait briefly for debounced/async layer persistence before locking
     await new Promise((r) => setTimeout(r, 30));
 
-    // Vault lock + unlock persistence round-trip
+    // Vault Lock is Docs-only (rejects drawing boards), while close + reopen preserves layers & strokes
     const recoveryKey = generateRecoveryKey();
-    await useAppStore.getState().setupVaultAndMaybeLockNotebook('TestPass123!', recoveryKey, nb.id);
+    await expect(
+      useAppStore.getState().setupVaultAndMaybeLockNotebook('TestPass123!', recoveryKey, nb.id),
+    ).rejects.toThrow(/only available for Docs/i);
     await useAppStore.getState().closeNotebook();
-    await useAppStore.getState().unlockNotebookWithPassword(nb.id, 'TestPass123!', 'open');
+    await useAppStore.getState().openNotebook(nb.id);
 
-    const unlockedPage = useAppStore.getState().pages[0];
-    expect(unlockedPage.layers).toHaveLength(2);
-    expect(unlockedPage.layers![1].blendMode).toBe('multiply');
-    expect(unlockedPage.strokes[0].brushId).toBe('watercolor');
+    const reopenedPage = useAppStore.getState().pages[0];
+    expect(reopenedPage.layers).toHaveLength(2);
+    expect(reopenedPage.layers![1].blendMode).toBe('multiply');
+    expect(reopenedPage.strokes[0].brushId).toBe('watercolor');
   });
 
   it('renders and interacts with BrushStudioPopover, LayersPopover, and ColorStudioPopover', async () => {

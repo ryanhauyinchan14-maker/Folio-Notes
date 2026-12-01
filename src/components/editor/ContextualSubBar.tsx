@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -13,7 +12,6 @@ import {
   Bookmark,
   Calculator,
   Check,
-  ChevronDown,
   Copy,
   Crop,
   Eraser,
@@ -49,12 +47,11 @@ import {
   measureTextboxLayout,
   MIN_ELEMENT_DIMENSION,
   MIN_TEXTBOX_FONT_SIZE,
+  TEXTBOX_FONT_STACKS,
 } from '../../canvas/textLayout';
 import {
   ERASER_SIZE_PRESETS,
-  HIGHLIGHTER_THICKNESS_PRESETS,
   PEN_SWATCH_NAMES,
-  PEN_THICKNESS_PRESETS,
   UNIFIED_INK_SWATCH_NAMES,
   UNIFIED_INK_SWATCHES,
 } from '../../constants/covers';
@@ -68,7 +65,6 @@ import type {
 } from '../../types/notes';
 import { DebouncedColorInput } from '../common/DebouncedColorInput';
 import { MorphingPill, useMorphingIndicator } from '../common/MorphingIndicator';
-import { getCssFallbackZoomFactor } from '../../utils/uiZoom';
 
 interface ContextualSubBarProps {
   activePage: Page | null;
@@ -322,6 +318,7 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
   const highlighterSize = useAppStore((s) => s.highlighterSize);
   const eraserMode = useAppStore((s) => s.eraserMode);
   const eraserSize = useAppStore((s) => s.eraserSize);
+  const fillGrow = useAppStore((s) => s.fillGrow);
   const holdToSnapEnabled = useAppStore((s) => s.holdToSnapEnabled);
   const lassoSelection = useAppStore((s) => s.lassoSelection);
   const activeTextboxId = useAppStore((s) => s.activeTextboxId);
@@ -330,9 +327,9 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
   const croppingImageId = useAppStore((s) => s.croppingImageId);
 
   const setActiveColor = useAppStore((s) => s.setActiveColor);
-  const setActiveSize = useAppStore((s) => s.setActiveSize);
   const setEraserMode = useAppStore((s) => s.setEraserMode);
   const setEraserSize = useAppStore((s) => s.setEraserSize);
+  const setFillGrow = useAppStore((s) => s.setFillGrow);
   const setHoldToSnapEnabled = useAppStore((s) => s.setHoldToSnapEnabled);
   const clearPageAnnotations = useAppStore((s) => s.clearPageAnnotations);
   const penSlots = useAppStore((s) => s.penSlots);
@@ -369,18 +366,13 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
   const [confirmClear, setConfirmClear] = useState(false);
   const [slotSavePickerOpen, setSlotSavePickerOpen] = useState(false);
   const [slotSavedLabel, setSlotSavedLabel] = useState<string | null>(null);
-  const [thicknessSliderOpen, setThicknessSliderOpen] = useState(false);
-  const [thicknessPopoverPos, setThicknessPopoverPos] = useState<{
-    left: number;
-    top: number;
-  } | null>(null);
-  const thicknessPillRef = useRef<HTMLDivElement | null>(null);
-  const thicknessPopoverRef = useRef<HTMLDivElement | null>(null);
   const sliderPrevImagesRef = useRef<PageImage[] | null>(null);
   const recolorSessionRef = useRef<{
     pageId: string;
     strokeIds: string[];
+    imageIds: string[];
     prevStrokes: Stroke[];
+    prevImages: PageImage[];
   } | null>(null);
   const textboxColorSessionRef = useRef<{
     pageId: string;
@@ -405,7 +397,6 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
   useEffect(() => {
     setConfirmClear(false);
     setSlotSavePickerOpen(false);
-    setThicknessSliderOpen(false);
   }, [activeTool, activePage?.id]);
 
   useEffect(() => {
@@ -438,71 +429,6 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
           ),
     [activePage, currentSelection],
   );
-
-  useEffect(() => {
-    if (
-      (activeTool !== 'pen' && activeTool !== 'highlighter') ||
-      activeTextboxId ||
-      croppingImageId ||
-      selectionSummary.totalCount > 0
-    ) {
-      setThicknessSliderOpen(false);
-    }
-  }, [activeTool, activeTextboxId, croppingImageId, selectionSummary.totalCount]);
-
-  useEffect(() => {
-    if (!thicknessSliderOpen) {
-      setThicknessPopoverPos(null);
-      return;
-    }
-
-    const updatePosition = () => {
-      const el = thicknessPillRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const zoomFactor = Math.max(0.25, getCssFallbackZoomFactor());
-      const POPOVER_W = 224;
-      const viewportW = (window.innerWidth || 1280) / zoomFactor;
-      const centerX = (rect.left + rect.width / 2) / zoomFactor;
-      const left = Math.max(
-        12,
-        Math.min(viewportW - POPOVER_W - 12, Math.round(centerX - POPOVER_W / 2)),
-      );
-      const top = Math.round(rect.bottom / zoomFactor + 8);
-      setThicknessPopoverPos({ left, top });
-    };
-
-    updatePosition();
-
-    const handleOutside = (ev: Event) => {
-      const target = ev.target as Node | null;
-      if (!target) return;
-      if (thicknessPillRef.current?.contains(target)) return;
-      if (thicknessPopoverRef.current?.contains(target)) return;
-      setThicknessSliderOpen(false);
-    };
-
-    const handleKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setThicknessSliderOpen(false);
-      }
-    };
-
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    window.addEventListener('pointerdown', handleOutside, true);
-    window.addEventListener('mousedown', handleOutside, true);
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-      window.removeEventListener('pointerdown', handleOutside, true);
-      window.removeEventListener('mousedown', handleOutside, true);
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [thicknessSliderOpen]);
 
   const selectedTextbox = useMemo(() => {
     if (!activePage) return null;
@@ -619,13 +545,13 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
       </div>
     ) : null;
 
-  // Mode 1a: Multi-element or Mixed selection (or actively multi-selecting with textboxes/images)
+  // Mode 1a: Multi-element or Mixed selection (or actively multi-selecting with textboxes/photos)
   const isMixedOrMultiBar =
     Boolean(activePage) &&
     !activeTextboxId &&
     !croppingImageId &&
     selectionSummary.totalCount >= 2 &&
-    (selectionSummary.textboxCount > 0 || selectionSummary.imageCount > 0);
+    (selectionSummary.textboxCount > 0 || selectionSummary.photoImageCount > 0);
 
   if (isMixedOrMultiBar && activePage) {
     return (
@@ -706,6 +632,7 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
               type="button"
               disabled={isLocked}
               onClick={() => applyTextboxStyle({ fontFamily: opt.id })}
+              style={{ fontFamily: TEXTBOX_FONT_STACKS[opt.id] }}
               className={`rounded-md px-2 py-1 text-xs font-semibold transition duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${
                 selectedTextbox.fontFamily === opt.id
                   ? 'folio-glass-active'
@@ -894,7 +821,7 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
   }
 
   // Mode 1b: Single Image / Photo selected
-  if (selectedImage && activePage) {
+  if (selectedImage && !selectedImage.isFill && activePage) {
     const maxRadius = Math.max(
       24,
       Math.round(Math.min(selectedImage.width, selectedImage.height) / 2),
@@ -1087,13 +1014,32 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
     );
   }
 
-  // Mode 2: Stroke(s) Selected (via Universal Select V or Lasso L)
-  if (selectionSummary.strokeCount > 0 && activePage && lassoSelection) {
-    const selectedIdSet = new Set(lassoSelection.strokeIds);
+  // Mode 2: Drawing Selection (Stroke(s) and/or ColorDrop Fill(s) via Select V or Lasso L)
+  if (selectionSummary.isDrawingOnly && activePage) {
+    const selectedStrokeIds = currentSelection.strokeIds;
+    const selectedStrokeIdSet = new Set(selectedStrokeIds);
+    const selectedImgIdSet = new Set(currentSelection.imageIds);
+    const selectedFillImageIds = (activePage.images ?? [])
+      .filter((im) => im.isFill && selectedImgIdSet.has(im.id))
+      .map((im) => im.id);
     const firstSelectedUnlockedStroke = activePage.strokes.find(
-      (s) => selectedIdSet.has(s.id) && !s.locked,
+      (s) => selectedStrokeIdSet.has(s.id) && !s.locked,
     );
-    const currentRecolorValue = firstSelectedUnlockedStroke?.color ?? '#072D59';
+    const firstSelectedUnlockedFill = (activePage.images ?? []).find(
+      (im) => im.isFill && selectedImgIdSet.has(im.id) && !im.locked,
+    );
+    const currentRecolorValue =
+      firstSelectedUnlockedStroke?.color ??
+      firstSelectedUnlockedFill?.fillColor ??
+      '#072D59';
+    const drawingLabel =
+      selectionSummary.fillImageCount === 0
+        ? `${selectedStrokeIds.length} stroke${selectedStrokeIds.length === 1 ? '' : 's'}`
+        : selectionSummary.strokeCount > 0
+          ? 'Filled shape'
+          : selectionSummary.fillImageCount === 1
+            ? 'Fill'
+            : `${selectionSummary.fillImageCount} fills`;
 
     return (
       <div
@@ -1106,8 +1052,7 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
         className="folio-glass-island folio-island-morph custom-scrollbar pointer-events-auto flex min-h-[44px] max-w-full shrink-0 items-center justify-start gap-2 overflow-x-auto whitespace-nowrap rounded-2xl px-3 py-1 text-[var(--navy-900)]"
       >
         <span className="text-xs font-bold text-[var(--navy-900)]">
-          {lassoSelection.strokeIds.length} stroke
-          {lassoSelection.strokeIds.length === 1 ? '' : 's'}
+          {drawingLabel}
         </span>
 
         {selectionSummary.combinedBounds && (() => {
@@ -1125,10 +1070,16 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
                 testId="subbar-dim-w"
                 ariaLabel="Selection width in pixels"
                 onCommit={(nextW) =>
-                  commitStrokeScale(activePage.id, lassoSelection.strokeIds, sb, {
-                    ...sb,
-                    maxX: sb.minX + nextW,
-                  })
+                  commitStrokeScale(
+                    activePage.id,
+                    selectedStrokeIds,
+                    sb,
+                    {
+                      ...sb,
+                      maxX: sb.minX + nextW,
+                    },
+                    selectedFillImageIds,
+                  )
                 }
               />
               <span className="text-[10px] font-bold text-[#072D59]/40">×</span>
@@ -1141,10 +1092,16 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
                 testId="subbar-dim-h"
                 ariaLabel="Selection height in pixels"
                 onCommit={(nextH) =>
-                  commitStrokeScale(activePage.id, lassoSelection.strokeIds, sb, {
-                    ...sb,
-                    maxY: sb.minY + nextH,
-                  })
+                  commitStrokeScale(
+                    activePage.id,
+                    selectedStrokeIds,
+                    sb,
+                    {
+                      ...sb,
+                      maxY: sb.minY + nextH,
+                    },
+                    selectedFillImageIds,
+                  )
                 }
               />
             </div>
@@ -1163,7 +1120,12 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
               title={PEN_SWATCH_NAMES[color] ?? color}
               aria-label={`Recolor selection to ${color}`}
               onClick={() =>
-                commitLassoRecolor(activePage.id, lassoSelection.strokeIds, color)
+                commitLassoRecolor(
+                  activePage.id,
+                  selectedStrokeIds,
+                  color,
+                  selectedFillImageIds,
+                )
               }
               className="h-4.5 w-4.5 rounded-full border border-[#072D59]/20 transition-transform duration-150 hover:scale-110 disabled:opacity-40"
               style={{ backgroundColor: color }}
@@ -1175,7 +1137,7 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
           >
             +
             <DebouncedColorInput
-              key={`${activePage.id}:${lassoSelection.strokeIds.join(',')}`}
+              key={`${activePage.id}:${selectedStrokeIds.join(',')}:${selectedFillImageIds.join(',')}`}
               value={currentRecolorValue}
               disabled={selectionSummary.allLocked}
               ariaLabel="Custom recolor selection"
@@ -1184,19 +1146,27 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
               onSessionStart={() => {
                 recolorSessionRef.current = {
                   pageId: activePage.id,
-                  strokeIds: [...lassoSelection.strokeIds],
+                  strokeIds: [...selectedStrokeIds],
+                  imageIds: [...selectedFillImageIds],
                   prevStrokes: activePage.strokes,
+                  prevImages: activePage.images ?? [],
                 };
               }}
               onPreview={(color) => {
                 const session = recolorSessionRef.current;
                 if (session) {
-                  updateLassoRecolorLive(session.pageId, session.strokeIds, color);
+                  updateLassoRecolorLive(
+                    session.pageId,
+                    session.strokeIds,
+                    color,
+                    session.imageIds,
+                  );
                 } else {
                   updateLassoRecolorLive(
                     activePage.id,
-                    lassoSelection.strokeIds,
+                    selectedStrokeIds,
                     color,
+                    selectedFillImageIds,
                   );
                 }
               }}
@@ -1204,7 +1174,11 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
                 const session = recolorSessionRef.current;
                 recolorSessionRef.current = null;
                 if (!session) return;
-                commitStrokeHistorySnapshot(session.pageId, session.prevStrokes);
+                commitStrokeHistorySnapshot(
+                  session.pageId,
+                  session.prevStrokes,
+                  session.prevImages,
+                );
               }}
             />
           </label>
@@ -1225,7 +1199,12 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
             title="Flip Selected Strokes Horizontal"
             aria-label="Flip Horizontal"
             onClick={() =>
-              commitStrokeTransform(activePage.id, lassoSelection.strokeIds, 'flipX')
+              commitStrokeTransform(
+                activePage.id,
+                selectedStrokeIds,
+                'flipX',
+                selectedFillImageIds,
+              )
             }
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-[#072D59] transition duration-150 hover:bg-[#DBF2FC]/65 disabled:opacity-40"
           >
@@ -1238,7 +1217,12 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
             title="Flip Selected Strokes Vertical"
             aria-label="Flip Vertical"
             onClick={() =>
-              commitStrokeTransform(activePage.id, lassoSelection.strokeIds, 'flipY')
+              commitStrokeTransform(
+                activePage.id,
+                selectedStrokeIds,
+                'flipY',
+                selectedFillImageIds,
+              )
             }
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-[#072D59] transition duration-150 hover:bg-[#DBF2FC]/65 disabled:opacity-40"
           >
@@ -1251,7 +1235,12 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
             title="Rotate Selected Strokes 90°"
             aria-label="Rotate 90 Degrees"
             onClick={() =>
-              commitStrokeTransform(activePage.id, lassoSelection.strokeIds, 'rotate90')
+              commitStrokeTransform(
+                activePage.id,
+                selectedStrokeIds,
+                'rotate90',
+                selectedFillImageIds,
+              )
             }
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-[#072D59] transition duration-150 hover:bg-[#DBF2FC]/65 disabled:opacity-40"
           >
@@ -1268,7 +1257,7 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
           onDelete={() => deleteActiveSelection(activePage.id)}
         />
 
-        {renderLassoAiPill()}
+        {selectedStrokeIds.length > 0 && renderLassoAiPill()}
       </div>
     );
   }
@@ -1281,20 +1270,7 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
     const isCustomColor = !currentSwatches.some(
       (sw) => sw.toLowerCase() === currentColor.toLowerCase(),
     );
-    const thicknessPresets = isHighlighter
-      ? HIGHLIGHTER_THICKNESS_PRESETS
-      : PEN_THICKNESS_PRESETS;
     const currentSize = isHighlighter ? highlighterSize : penSize;
-    const matchesPreset = thicknessPresets.some((p) => Math.abs(currentSize - p) < 0.25);
-    const sliderMin = isHighlighter ? 6 : 1;
-    const sliderMax = isHighlighter ? 48 : 15;
-    const sliderStep = isHighlighter ? 1 : 0.5;
-    const formattedSize = Number.isInteger(currentSize)
-      ? String(currentSize)
-      : String(Number(currentSize.toFixed(1)));
-    const previewDotPx = isHighlighter
-      ? Math.max(6, Math.min(16, currentSize * 0.34))
-      : Math.max(2, Math.min(15, currentSize));
 
     return (
       <div
@@ -1450,121 +1426,6 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
             />
           </label>
         </div>
-
-        {/* Thickness Presets + Precision Slider Trigger */}
-        <div
-          ref={thicknessPillRef}
-          data-testid="thickness-presets-pill"
-          className="flex shrink-0 items-center gap-1 rounded-lg border border-[#072D59]/12 bg-white px-2 py-0.5"
-        >
-          {thicknessPresets.map((preset) => {
-            const selected = Math.abs(currentSize - preset) < 0.25;
-            const dotPx = isHighlighter
-              ? Math.max(8, Math.min(16, preset * 0.48))
-              : Math.max(4, Math.min(13, preset * 1.45));
-            return (
-              <button
-                key={preset}
-                type="button"
-                title={`Thickness ${preset}px`}
-                aria-label={`Thickness ${preset}px`}
-                onClick={() => setActiveSize(preset)}
-                className={`flex h-6 w-6 items-center justify-center rounded-full transition duration-150 ${
-                  selected ? 'bg-[#DBF2FC] ring-1 ring-[#072D59]' : 'hover:bg-[#DBF2FC]/45'
-                }`}
-              >
-                <span
-                  className="rounded-full"
-                  style={{
-                    width: `${dotPx}px`,
-                    height: `${dotPx}px`,
-                    backgroundColor: currentColor,
-                  }}
-                />
-              </button>
-            );
-          })}
-          <div className="mx-0.5 h-3.5 w-px bg-[#072D59]/12" />
-          <button
-            type="button"
-            data-testid="thickness-slider-trigger"
-            aria-label="Custom thickness slider"
-            aria-expanded={thicknessSliderOpen}
-            title={`Precision thickness (${formattedSize} px)`}
-            onClick={() => setThicknessSliderOpen((prev) => !prev)}
-            className={`inline-flex h-6 w-5 items-center justify-center rounded-md transition duration-150 ${
-              !matchesPreset || thicknessSliderOpen
-                ? 'bg-[#DBF2FC] text-[#072D59] ring-1 ring-[#072D59]/40'
-                : 'text-[#072D59]/70 hover:bg-[#DBF2FC]/55 hover:text-[#072D59]'
-            }`}
-          >
-            <ChevronDown
-              className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                thicknessSliderOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-        </div>
-
-        {thicknessSliderOpen &&
-          thicknessPopoverPos &&
-          typeof document !== 'undefined' &&
-          createPortal(
-            <div
-              ref={thicknessPopoverRef}
-              data-testid="thickness-slider-popover"
-              onMouseDown={(e) => e.stopPropagation()}
-              onPointerDown={(e) => e.stopPropagation()}
-              style={{
-                left: `${thicknessPopoverPos.left}px`,
-                top: `${thicknessPopoverPos.top}px`,
-              }}
-              className="folio-popover fixed z-50 w-56 space-y-2.5 rounded-2xl p-3 text-[var(--navy-900)]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-5.5 w-5.5 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-canvas)]">
-                    <span
-                      className="rounded-full"
-                      style={{
-                        width: `${previewDotPx}px`,
-                        height: `${previewDotPx}px`,
-                        backgroundColor: currentColor,
-                        opacity: isHighlighter ? 0.5 : 1,
-                      }}
-                    />
-                  </span>
-                  <span className="text-xs font-bold text-[var(--navy-900)]">
-                    Thickness
-                  </span>
-                </div>
-                <span
-                  data-testid="thickness-slider-value"
-                  className="folio-mono rounded-full bg-[var(--surface-canvas)] px-2 py-0.5 text-[11px] font-bold text-[var(--navy-900)] ring-1 ring-[var(--border-subtle)] tabular-nums"
-                >
-                  {formattedSize} px
-                </span>
-              </div>
-
-              <DraggableRangeSlider
-                testId="thickness-precision-slider"
-                ariaLabel="Precision thickness"
-                min={sliderMin}
-                max={sliderMax}
-                step={sliderStep}
-                value={Math.max(sliderMin, Math.min(sliderMax, currentSize))}
-                onChange={(val) => setActiveSize(val)}
-                onCommit={(val) => setActiveSize(val)}
-                className="w-full"
-              />
-
-              <div className="flex items-center justify-between text-[10px] font-medium text-[var(--navy-600)] tabular-nums">
-                <span>{sliderMin} px</span>
-                <span>{sliderMax} px</span>
-              </div>
-            </div>,
-            document.body,
-          )}
 
         {/* Hold-to-Snap Toggle */}
         <button
@@ -1742,6 +1603,33 @@ export const ContextualSubBar: React.FC<ContextualSubBarProps> = ({
               style={{ backgroundColor: swatch }}
             />
           ))}
+        </div>
+        <div
+          data-testid="fill-subbar-grow-control"
+          className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-1.5 py-0.5 text-xs font-semibold text-[var(--navy-900)]"
+        >
+          <span className="px-0.5 text-[11px] font-bold text-[var(--navy-600)]">Grow</span>
+          <button
+            type="button"
+            aria-label="Decrease fill grow"
+            disabled={fillGrow <= 0}
+            onClick={() => setFillGrow(fillGrow - 1)}
+            className="folio-press rounded p-0.5 text-[var(--navy-700)] hover:bg-[var(--surface-tint)] disabled:opacity-35"
+          >
+            <Minus className="h-3 w-3" />
+          </button>
+          <span className="folio-mono min-w-[2.2rem] text-center text-[11px] font-bold tabular-nums">
+            {fillGrow}px
+          </span>
+          <button
+            type="button"
+            aria-label="Increase fill grow"
+            disabled={fillGrow >= 7}
+            onClick={() => setFillGrow(fillGrow + 1)}
+            className="folio-press rounded p-0.5 text-[var(--navy-700)] hover:bg-[var(--surface-tint)] disabled:opacity-35"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
         </div>
         <span className="hidden text-[11px] font-medium text-[var(--navy-600)] sm:inline">
           Click inside an enclosed shape to fill

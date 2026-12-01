@@ -742,23 +742,29 @@ describe('v1.2.0 Context-Aware Ctrl+Scroll, Infinite Whiteboard & Kleki Middle-C
     });
     expect(useAppStore.getState().zoom).toBe(1);
 
-    // Vault Lock encryption & unlock round-trip preserves whiteboard mode and negative-coord data
+    // Vault Lock is Docs-only (rejects whiteboards), while close/reopen preserves whiteboard mode & negative-coord data
     const recoveryKey = generateRecoveryKey();
     await act(async () => {
       await useAppStore.getState().closeNotebook();
-      await useAppStore.getState().setupVaultAndMaybeLockNotebook('secret-pass-123', recoveryKey, wbId);
+    });
+    await expect(
+      useAppStore.getState().setupVaultAndMaybeLockNotebook('secret-pass-123', recoveryKey, wbId),
+    ).rejects.toThrow(/only available for Docs/i);
+    await act(async () => {
       await useAppStore.getState().refreshShelf();
     });
-    expect(useAppStore.getState().notebooks.find((n) => n.id === wbId)?.isLocked).toBe(true);
+    expect(
+      Boolean(useAppStore.getState().notebooks.find((n) => n.id === wbId)?.isLocked),
+    ).toBe(false);
 
     // HomeShelf renders "Infinite Board" badge for whiteboard cover
     const boardBadge = container.querySelector('[data-testid="whiteboard-cover-badge"]');
     expect(boardBadge).not.toBeNull();
     expect(boardBadge?.textContent).toContain('Infinite Board');
 
-    // Unlocking opens the whiteboard with all negative-coord elements intact
+    // Reopening opens the whiteboard with all negative-coord elements intact
     await act(async () => {
-      await useAppStore.getState().unlockNotebookWithPassword(wbId, 'secret-pass-123', 'open');
+      await useAppStore.getState().openNotebook(wbId);
     });
     expect(useAppStore.getState().activeNotebook?.mode).toBe('whiteboard');
     expect(useAppStore.getState().pages[0].strokes).toHaveLength(1);

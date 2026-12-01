@@ -340,10 +340,10 @@ describe('Folio Studio v2.6.1 — Canva Floating Box, Lasso Image Grab & Resizab
     expect(container.querySelector('[data-testid="slides-property-bar"]')).toBeNull();
   });
 
-  it('5. Applies clean white + subtle light-green theme strictly to Slides mode without touching root navy/crimson tokens', async () => {
+  it('5. Applies clean white + light-green chrome with Olive & Cream/Ivory glassy buttons strictly to Slides mode without touching root navy/crimson tokens', async () => {
     const paper = resolveSlidePaperConfig('16:9');
     const { notebook } = await repository.createNotebook({
-      title: 'Clean White & Light Green Deck',
+      title: 'Clean White & Light Green with Olive Buttons Deck',
       mode: 'slides',
       slideSizePreset: '16:9',
       folderId: null,
@@ -371,10 +371,10 @@ describe('Folio Studio v2.6.1 — Canva Floating Box, Lasso Image Grab & Resizab
     expect(indexCss).toContain('.folio-slides-theme');
     expect(indexCss).toContain('--surface-canvas: #f7f8f7;');
     expect(indexCss).toContain('rgba(171, 255, 167, 0.24)');
-    expect(indexCss).toContain('#e2fde2');
-    expect(indexCss).toContain('#b9f6ba');
-    expect(indexCss).toContain('#112612');
-    expect(indexCss).not.toContain('#121512');
+    expect(indexCss).toContain('#3c4b22');
+    expect(indexCss).toContain('#566a33');
+    expect(indexCss).toContain('#e6dec2');
+    expect(indexCss).toContain('#313f1b');
     expect(indexCss).toContain('.folio-slides-theme .folio-btn-crimson');
     expect(indexCss).toContain('.folio-slides-theme .folio-glass-active');
     // Root palette for Drawing Board / Notes / Home Shelf stays untouched

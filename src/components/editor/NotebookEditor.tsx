@@ -1921,6 +1921,7 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
   return (
     <div
       data-testid="notebook-editor-root"
+      data-folio-font-area="canvas"
       data-desk-backdrop={deskBackdrop}
       data-zen-mode={zenMode ? 'true' : 'false'}
       style={deskStyle}
@@ -2051,9 +2052,13 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
             </div>
           )}
 
-          {!zenMode && embeddedPaneFocused && dockPosition !== 'left' && (
-            <div className="pointer-events-none absolute left-3 top-1/2 z-20 -translate-y-1/2">
-              <ProcreateSideSliders />
+          {!zenMode && embeddedPaneFocused && (
+            <div
+              className={`pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 ${
+                dockPosition === 'left' ? 'right-3' : 'left-3'
+              }`}
+            >
+              <ProcreateSideSliders side={dockPosition === 'left' ? 'right' : 'left'} />
             </div>
           )}
 

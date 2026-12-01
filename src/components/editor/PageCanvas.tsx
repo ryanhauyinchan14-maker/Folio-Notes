@@ -29,6 +29,17 @@ import {
   isHandwritingClusterReady,
   isNewHandwritingWordStart,
 } from '../../canvas/handwritingCorrection';
+import {
+  carvePrecisionFillSegment,
+  createWorkingPrecisionFill,
+  doesEraserHitFillImage,
+  finalizeWorkingPrecisionFill,
+  hitTestFillImage,
+  isPointOnFillImage,
+  releaseWorkingPrecisionFill,
+  scaleFillImage,
+  type WorkingPrecisionFill,
+} from '../../canvas/fillImageUtils';
 import { drawCommittedImage, getImageBounds } from '../../canvas/imageRenderer';
 import {
   isDarkColor,
@@ -46,9 +57,15 @@ import {
 } from '../../canvas/selection';
 import { screenToWorld, type WhiteboardCamera } from '../../canvas/whiteboard';
 import { rgbToHex } from '../../canvas/colorMath';
-import { computeFloodFillRegion } from '../../canvas/floodFill';
+import {
+  computeFloodFillRegion,
+  computeWhiteboardEnclosedFill,
+  type FloodFillResult,
+} from '../../canvas/floodFill';
+import { findScribbleEraseTargets, isScribbleEraseGesture } from '../../canvas/scribbleErase';
 import { drawSymmetryGuides, getSymmetryBranches } from '../../canvas/symmetry';
 import { AI_PROVIDER_META, resolveActiveAiConfig } from '../../utils/settings';
+import { playUiSound } from '../../utils/uiSound';
 import { getCssFallbackZoomFactor } from '../../utils/uiZoom';
 import { recognizeShape } from '../../canvas/shapeRecognition';
 import {
@@ -75,7 +92,9 @@ import type {
 import { createId } from '../../utils/id';
 import {
   buildPlacedPageImage,
+  computeBoundedPageBacking,
   isSupportedImageFile,
+  MAX_BOUNDED_PAGE_BACKING_DIMENSION,
   processUploadedImage,
 } from '../../utils/imageImport';
 import {
@@ -106,7 +125,7 @@ interface PageCanvasProps {
 const HOLD_SNAP_DELAY_MS = 480;
 const HOLD_MOVE_TOLERANCE = 5.5;
 const LIVE_HANDWRITING_PAUSE_MS = 900;
-const MAX_BACKING_DIMENSION = 4096;
+const MAX_BACKING_DIMENSION = MAX_BOUNDED_PAGE_BACKING_DIMENSION;
 const MAX_WHITEBOARD_BACKING_DIMENSION = 6144;
 
 const PageCanvasInner: React.FC<PageCanvasProps> = ({
@@ -145,6 +164,8 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   const eraserSize = useAppStore((s) => s.eraserSize);
   const holdToSnapEnabled = useAppStore((s) => s.holdToSnapEnabled);
   const handwritingCorrectionEnabled = useAppStore((s) => s.handwritingCorrectionEnabled);
+  const scribbleToEraseEnabled = useAppStore((s) => s.scribbleToEraseEnabled);
+  const fillGrow = useAppStore((s) => s.fillGrow);
   const darkPaperView = useAppStore((s) => s.darkPaperView);
   const lassoSelection = useAppStore((s) => s.lassoSelection);
   const activeTextboxId = useAppStore((s) => s.activeTextboxId);
@@ -159,6 +180,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   const commitPrecisionErase = useAppStore((s) => s.commitPrecisionErase);
   const commitAiHandwritingReplacement = useAppStore((s) => s.commitAiHandwritingReplacement);
   const deleteElementsOffPage = useAppStore((s) => s.deleteElementsOffPage);
+  const commitScribbleErase = useAppStore((s) => s.commitScribbleErase);
   const revertAltCloneSnapshot = useAppStore((s) => s.revertAltCloneSnapshot);
   const setUnifiedSelection = useAppStore((s) => s.setUnifiedSelection);
   const toggleElementInSelection = useAppStore((s) => s.toggleElementInSelection);
@@ -170,6 +192,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   const selectTextbox = useAppStore((s) => s.selectTextbox);
   const setActiveTool = useAppStore((s) => s.setActiveTool);
   const addPageImages = useAppStore((s) => s.addPageImages);
+  const commitFillRegion = useAppStore((s) => s.commitFillRegion);
   const uiScale = useAppStore((s) => s.uiScale);
 
   const [dpr, setDpr] = useState<number>(() =>
@@ -177,13 +200,16 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   );
   const [snapToast, setSnapToast] = useState<string | null>(null);
   const [liveErasedIds, setLiveErasedIds] = useState<string[]>([]);
+  const [liveErasedImageIds, setLiveErasedImageIds] = useState<string[]>([]);
   const [livePrecisionStrokes, setLivePrecisionStrokes] = useState<Stroke[] | null>(null);
+  const [precisionFillTick, setPrecisionFillTick] = useState(0);
   const [draggingTextboxId, setDraggingTextboxId] = useState<string | null>(null);
   const [activeOverlayImageId, setActiveOverlayImageId] = useState<string | null>(null);
   const [imageDecodeTick, setImageDecodeTick] = useState(0);
   const [hoveredTextboxId, setHoveredTextboxId] = useState<string | null>(null);
   const [hoveredTextboxOnText, setHoveredTextboxOnText] = useState(false);
   const [hoveredStrokeId, setHoveredStrokeId] = useState<string | null>(null);
+  const [hoveredFillImageId, setHoveredFillImageId] = useState<string | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<BoundingBox | null>(null);
   const [liveMultiDrag, setLiveMultiDrag] = useState<{
     selection: PageElementSelection;
@@ -197,6 +223,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   } | null>(null);
   const [liveStrokeScale, setLiveStrokeScale] = useState<{
     strokeIds: string[];
+    imageIds: string[];
     originBounds: BoundingBox;
     targetBounds: BoundingBox;
   } | null>(null);
@@ -235,11 +262,23 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   const wbWidth = Math.max(1, Math.round(viewportSize?.width || 1200));
   const wbHeight = Math.max(1, Math.round(viewportSize?.height || 800));
 
-  const rawBackingW = page.paper.width * dpr * zoom;
-  const rawBackingH = page.paper.height * dpr * zoom;
-  const isOversizedPage =
-    !isWhiteboard &&
-    (rawBackingW > MAX_BACKING_DIMENSION || rawBackingH > MAX_BACKING_DIMENSION);
+  const hasPhotoImages = useMemo(
+    () => Boolean(page.images?.some((im) => !im.isFill)),
+    [page.images],
+  );
+  const boundedBacking = useMemo(
+    () =>
+      computeBoundedPageBacking({
+        paperWidth: page.paper.width,
+        paperHeight: page.paper.height,
+        zoom,
+        dpr,
+        hasPhotoImages,
+      }),
+    [page.paper.width, page.paper.height, zoom, dpr, hasPhotoImages],
+  );
+  const effectivePageDpr = isWhiteboard ? dpr : boundedBacking.effectiveDpr;
+  const isOversizedPage = !isWhiteboard && boundedBacking.isOversizedPage;
 
   const cssWidth = isWhiteboard ? wbWidth : Math.max(1, Math.round(page.paper.width * zoom));
   const cssHeight = isWhiteboard ? wbHeight : Math.max(1, Math.round(page.paper.height * zoom));
@@ -262,7 +301,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     (force = false) => {
       if (!isOversizedPage) return;
       const surfaceEl = pageSurfaceRef.current;
-      const budgetCssDim = Math.floor(MAX_BACKING_DIMENSION / Math.max(1, dpr));
+      const budgetCssDim = Math.floor(MAX_BACKING_DIMENSION / Math.max(1, effectivePageDpr));
       const overscan = 240;
 
       let visLeft = 0;
@@ -346,7 +385,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       pageWindowRef.current = nextWin;
       setPageWindow(nextWin);
     },
-    [cssHeight, cssWidth, dpr, isOversizedPage],
+    [cssHeight, cssWidth, effectivePageDpr, isOversizedPage],
   );
 
   useEffect(() => {
@@ -388,33 +427,26 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   }, [dpr, isWhiteboard, wbWidth, wbHeight]);
 
   const windowDpr = useMemo(() => {
-    if (!isOversizedPage) return dpr;
+    if (!isOversizedPage) return effectivePageDpr;
     return Math.min(
-      dpr,
+      effectivePageDpr,
       MAX_BACKING_DIMENSION / Math.max(1, pageWindow.width),
       MAX_BACKING_DIMENSION / Math.max(1, pageWindow.height),
     );
-  }, [dpr, isOversizedPage, pageWindow.height, pageWindow.width]);
+  }, [effectivePageDpr, isOversizedPage, pageWindow.height, pageWindow.width]);
 
-  const renderScale = useMemo(() => {
-    const rawScale = dpr * zoom;
-    const maxAllowed = Math.min(
-      MAX_BACKING_DIMENSION / Math.max(1, page.paper.width),
-      MAX_BACKING_DIMENSION / Math.max(1, page.paper.height),
-    );
-    return Math.min(rawScale, maxAllowed);
-  }, [dpr, zoom, page.paper.width, page.paper.height]);
+  const renderScale = boundedBacking.renderScale;
 
   const backingWidth = isWhiteboard
     ? Math.max(1, Math.round(wbWidth * whiteboardDpr))
     : isOversizedPage
       ? Math.max(1, Math.round(pageWindow.width * windowDpr))
-      : Math.max(1, Math.round(page.paper.width * renderScale));
+      : boundedBacking.backingWidth;
   const backingHeight = isWhiteboard
     ? Math.max(1, Math.round(wbHeight * whiteboardDpr))
     : isOversizedPage
       ? Math.max(1, Math.round(pageWindow.height * windowDpr))
-      : Math.max(1, Math.round(page.paper.height * renderScale));
+      : boundedBacking.backingHeight;
 
   const visibleWorldBounds = useMemo<BoundingBox>(() => {
     if (whiteboardCamera) {
@@ -601,8 +633,11 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   const holdTimerRef = useRef<number | null>(null);
   const holdAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const erasedSetRef = useRef<Set<string>>(new Set());
+  const erasedImageSetRef = useRef<Set<string>>(new Set());
   const eraserStartStrokesRef = useRef<Stroke[] | null>(null);
+  const eraserStartImagesRef = useRef<PageImage[] | null>(null);
   const workingStrokesRef = useRef<Stroke[] | null>(null);
+  const precisionFillWorkingRef = useRef<Map<string, WorkingPrecisionFill>>(new Map());
   const precisionErasedChangedRef = useRef(false);
   const lastEraserPointRef = useRef<{ x: number; y: number } | null>(null);
   const eraserHoverPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -795,6 +830,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     if (activeTool !== 'pan' || spacePressed) {
       setHoveredTextboxId(null);
       setHoveredStrokeId(null);
+      setHoveredFillImageId(null);
     }
   }, [activeTool, spacePressed, page.id]);
 
@@ -863,8 +899,15 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     };
   }, []);
 
+  const prevWhiteboardCameraRef = useRef<WhiteboardCamera | undefined>(whiteboardCamera);
+  const staticDrawRafRef = useRef<number | null>(null);
+
   // Redraw bottom static canvas ONLY when committed strokes/textboxes, paper, camera/scale, dark view, or drag preview change
   useEffect(() => {
+    if (staticDrawRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(staticDrawRafRef.current);
+      staticDrawRafRef.current = null;
+    }
     const canvas = staticCanvasRef.current;
     if (!canvas) return;
     if (!isWhiteboard && !isNearViewport) {
@@ -877,192 +920,298 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       }
       return;
     }
-    syncCanvasSizes(canvas);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
 
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    applyCanvasTransform(ctx);
+    const prevCam = prevWhiteboardCameraRef.current;
+    const isWhiteboardCameraPanZoom =
+      isWhiteboard &&
+      Boolean(prevCam) &&
+      Boolean(whiteboardCamera) &&
+      (prevCam!.zoom !== whiteboardCamera!.zoom ||
+        prevCam!.offsetX !== whiteboardCamera!.offsetX ||
+        prevCam!.offsetY !== whiteboardCamera!.offsetY);
+    prevWhiteboardCameraRef.current = whiteboardCamera;
 
-    if (isWhiteboard && whiteboardCamera) {
-      renderWhiteboardBackground(
-        ctx,
-        effectivePaper,
-        visibleWorldBounds,
-        whiteboardCamera.zoom,
-      );
-    } else if (page.pdfBackground) {
-      ctx.fillStyle = smartDarkActive ? '#131B2E' : '#FFFFFF';
-      ctx.fillRect(0, 0, effectivePaper.width, effectivePaper.height);
-      if (pdfBitmapRef.current && pdfBitmapRef.current.width > 0) {
-        if (smartDarkActive) {
-          ctx.save();
-          ctx.filter = 'invert(0.88) hue-rotate(180deg) contrast(0.95) brightness(0.95)';
-          ctx.drawImage(
-            pdfBitmapRef.current,
-            0,
-            0,
-            effectivePaper.width,
-            effectivePaper.height,
-          );
-          ctx.restore();
-        } else {
-          ctx.drawImage(
-            pdfBitmapRef.current,
-            0,
-            0,
-            effectivePaper.width,
-            effectivePaper.height,
-          );
+    const drawStatic = () => {
+      syncCanvasSizes(canvas);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      applyCanvasTransform(ctx);
+
+      if (isWhiteboard && whiteboardCamera) {
+        renderWhiteboardBackground(
+          ctx,
+          effectivePaper,
+          visibleWorldBounds,
+          whiteboardCamera.zoom,
+        );
+      } else if (page.pdfBackground) {
+        ctx.fillStyle = smartDarkActive ? '#131B2E' : '#FFFFFF';
+        ctx.fillRect(0, 0, effectivePaper.width, effectivePaper.height);
+        if (pdfBitmapRef.current && pdfBitmapRef.current.width > 0) {
+          if (smartDarkActive) {
+            ctx.save();
+            ctx.filter = 'invert(0.88) hue-rotate(180deg) contrast(0.95) brightness(0.95)';
+            ctx.drawImage(
+              pdfBitmapRef.current,
+              0,
+              0,
+              effectivePaper.width,
+              effectivePaper.height,
+            );
+            ctx.restore();
+          } else {
+            ctx.drawImage(
+              pdfBitmapRef.current,
+              0,
+              0,
+              effectivePaper.width,
+              effectivePaper.height,
+            );
+          }
         }
-      }
-    } else {
-      renderPaperBackground(
-        ctx,
-        effectivePaper,
-        isOversizedPage ? visibleWorldBounds : undefined,
-      );
-    }
-
-    const cullRect: BoundingBox | null =
-      isWhiteboard || isOversizedPage
-        ? {
-            minX: visibleWorldBounds.minX - 120,
-            minY: visibleWorldBounds.minY - 120,
-            maxX: visibleWorldBounds.maxX + 120,
-            maxY: visibleWorldBounds.maxY + 120,
-          }
-        : null;
-
-    const pageImages = page.images;
-    if (pageImages && pageImages.length > 0) {
-      const sortedImages =
-        pageImages.length > 1
-          ? [...pageImages].sort((a, b) => a.zIndex - b.zIndex)
-          : pageImages;
-      for (const img of sortedImages) {
-        if (img.id === activeOverlayImageId || hiddenDragImageIds.has(img.id)) continue;
-        if (cullRect && !boundsOverlap(getImageBounds(img), cullRect)) continue;
-        drawCommittedImage(ctx, img, handleImageDecoded);
-      }
-    }
-
-    let hiddenStrokeIds: Set<string> | null = null;
-    if (liveErasedIds.length > 0 || liveMultiDrag || liveStrokeScale) {
-      hiddenStrokeIds = new Set<string>(liveErasedIds);
-      if (liveMultiDrag) {
-        for (const id of liveMultiDrag.selection.strokeIds) hiddenStrokeIds.add(id);
-      }
-      if (liveStrokeScale) {
-        for (const id of liveStrokeScale.strokeIds) hiddenStrokeIds.add(id);
-      }
-    }
-
-    const strokesToRender = livePrecisionStrokes ?? page.strokes;
-    const pageLayers = page.layers;
-    const useSingleDirectLayer =
-      !pageLayers ||
-      pageLayers.length === 0 ||
-      (pageLayers.length === 1 &&
-        pageLayers[0].visible &&
-        pageLayers[0].opacity >= 0.999 &&
-        pageLayers[0].blendMode === 'source-over');
-
-    if (useSingleDirectLayer) {
-      for (const stroke of strokesToRender) {
-        if (hiddenStrokeIds?.has(stroke.id)) continue;
-        if (cullRect && !boundsOverlap(stroke.bounds, cullRect)) continue;
-        drawCommittedStroke(ctx, stroke, true, smartDarkActive);
-      }
-    } else {
-      const validLayerIds = new Set(pageLayers.map((l) => l.id));
-      const fallbackLayerId = pageLayers[0].id;
-      const strokesByLayer = new Map<string, Stroke[]>();
-      for (const layer of pageLayers) {
-        strokesByLayer.set(layer.id, []);
-      }
-      for (const stroke of strokesToRender) {
-        if (hiddenStrokeIds?.has(stroke.id)) continue;
-        if (cullRect && !boundsOverlap(stroke.bounds, cullRect)) continue;
-        const targetId =
-          stroke.layerId && validLayerIds.has(stroke.layerId)
-            ? stroke.layerId
-            : fallbackLayerId;
-        strokesByLayer.get(targetId)?.push(stroke);
+      } else {
+        renderPaperBackground(
+          ctx,
+          effectivePaper,
+          isOversizedPage ? visibleWorldBounds : undefined,
+        );
       }
 
-      for (const layer of pageLayers) {
-        if (!layer.visible) continue;
-        const layerStrokes = strokesByLayer.get(layer.id) ?? [];
-        if (layerStrokes.length === 0) continue;
-
-        if (layer.opacity >= 0.999 && layer.blendMode === 'source-over') {
-          for (const stroke of layerStrokes) {
-            drawCommittedStroke(ctx, stroke, true, smartDarkActive);
-          }
-        } else {
-          let scratch = layerScratchCanvasRef.current;
-          if (!scratch) {
-            scratch = document.createElement('canvas');
-            layerScratchCanvasRef.current = scratch;
-          }
-          if (scratch.width !== canvas.width) scratch.width = canvas.width;
-          if (scratch.height !== canvas.height) scratch.height = canvas.height;
-          const sCtx = scratch.getContext('2d');
-          if (!sCtx) {
-            for (const stroke of layerStrokes) {
-              drawCommittedStroke(ctx, stroke, true, smartDarkActive);
+      const cullRect: BoundingBox | null =
+        isWhiteboard || isOversizedPage
+          ? {
+              minX: visibleWorldBounds.minX - 120,
+              minY: visibleWorldBounds.minY - 120,
+              maxX: visibleWorldBounds.maxX + 120,
+              maxY: visibleWorldBounds.maxY + 120,
             }
-            continue;
-          }
-          sCtx.setTransform(1, 0, 0, 1, 0, 0);
-          sCtx.clearRect(0, 0, scratch.width, scratch.height);
-          applyCanvasTransform(sCtx);
-          for (const stroke of layerStrokes) {
-            drawCommittedStroke(sCtx, stroke, true, smartDarkActive);
-          }
-          ctx.save();
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
-          ctx.globalCompositeOperation = layer.blendMode;
-          ctx.drawImage(scratch, 0, 0);
-          ctx.restore();
+          : null;
+
+      const pageImages = page.images;
+      let hiddenImageIds: Set<string> | null = null;
+      if (
+        activeOverlayImageId ||
+        hiddenDragImageIds.size > 0 ||
+        liveErasedImageIds.length > 0 ||
+        liveStrokeScale
+      ) {
+        hiddenImageIds = new Set<string>(hiddenDragImageIds);
+        if (activeOverlayImageId) hiddenImageIds.add(activeOverlayImageId);
+        for (const id of liveErasedImageIds) hiddenImageIds.add(id);
+        if (liveStrokeScale) {
+          for (const id of liveStrokeScale.imageIds) hiddenImageIds.add(id);
         }
       }
-    }
 
-    if (symmetryMode !== 'off') {
-      const symCx = isWhiteboard ? 0 : effectivePaper.width / 2;
-      const symCy = isWhiteboard ? 0 : effectivePaper.height / 2;
-      const minX = isWhiteboard ? visibleWorldBounds.minX : 0;
-      const minY = isWhiteboard ? visibleWorldBounds.minY : 0;
-      const maxX = isWhiteboard ? visibleWorldBounds.maxX : effectivePaper.width;
-      const maxY = isWhiteboard ? visibleWorldBounds.maxY : effectivePaper.height;
-      drawSymmetryGuides(
-        ctx,
-        symmetryMode,
-        symCx,
-        symCy,
-        minX,
-        minY,
-        maxX,
-        maxY,
-        1 / Math.max(0.05, effectiveZoom),
-      );
-    }
+      const drawStaticImage = (targetCtx: CanvasRenderingContext2D, img: PageImage) => {
+        const workingFill = precisionFillWorkingRef.current.get(img.id);
+        if (workingFill) {
+          targetCtx.save();
+          targetCtx.globalAlpha = Math.max(0.05, Math.min(1, img.opacity ?? 1));
+          targetCtx.drawImage(
+            workingFill.canvas,
+            img.x,
+            img.y,
+            img.width,
+            img.height,
+          );
+          targetCtx.restore();
+          return;
+        }
+        drawCommittedImage(targetCtx, img, handleImageDecoded);
+      };
 
-    for (const tb of page.textboxes ?? []) {
-      if (
-        tb.id === activeTextboxId ||
-        tb.id === draggingTextboxId ||
-        hiddenDragTextboxIds.has(tb.id)
-      ) {
-        continue;
+      const sortedImages =
+        pageImages && pageImages.length > 0
+          ? (pageImages.length > 1
+              ? [...pageImages].sort((a, b) => a.zIndex - b.zIndex)
+              : pageImages
+            ).filter((img) => {
+              if (hiddenImageIds?.has(img.id)) return false;
+              if (cullRect && !boundsOverlap(getImageBounds(img), cullRect)) return false;
+              return true;
+            })
+          : [];
+
+      let hiddenStrokeIds: Set<string> | null = null;
+      if (liveErasedIds.length > 0 || liveMultiDrag || liveStrokeScale) {
+        hiddenStrokeIds = new Set<string>(liveErasedIds);
+        if (liveMultiDrag) {
+          for (const id of liveMultiDrag.selection.strokeIds) hiddenStrokeIds.add(id);
+        }
+        if (liveStrokeScale) {
+          for (const id of liveStrokeScale.strokeIds) hiddenStrokeIds.add(id);
+        }
       }
-      if (cullRect && !boundsOverlap(getTextboxBounds(tb), cullRect)) continue;
-      drawCommittedTextbox(ctx, tb, smartDarkActive);
+
+      const strokesToRender = livePrecisionStrokes ?? page.strokes;
+      const pageLayers = page.layers;
+      const useSingleDirectLayer =
+        !pageLayers ||
+        pageLayers.length === 0 ||
+        (pageLayers.length === 1 &&
+          pageLayers[0].visible &&
+          pageLayers[0].opacity >= 0.999 &&
+          pageLayers[0].blendMode === 'source-over');
+
+      if (useSingleDirectLayer) {
+        for (const img of sortedImages) {
+          drawStaticImage(ctx, img);
+        }
+        for (const stroke of strokesToRender) {
+          if (hiddenStrokeIds?.has(stroke.id)) continue;
+          if (cullRect && !boundsOverlap(stroke.bounds, cullRect)) continue;
+          drawCommittedStroke(ctx, stroke, true, smartDarkActive, effectiveZoom);
+        }
+      } else {
+        for (const img of sortedImages) {
+          if (!img.isFill) {
+            drawStaticImage(ctx, img);
+          }
+        }
+
+        const validLayerIds = new Set(pageLayers.map((l) => l.id));
+        const fallbackLayerId = pageLayers[0].id;
+        const fillsByLayer = new Map<string, PageImage[]>();
+        const strokesByLayer = new Map<string, Stroke[]>();
+        for (const layer of pageLayers) {
+          fillsByLayer.set(layer.id, []);
+          strokesByLayer.set(layer.id, []);
+        }
+        for (const img of sortedImages) {
+          if (!img.isFill) continue;
+          const targetId =
+            img.layerId && validLayerIds.has(img.layerId)
+              ? img.layerId
+              : fallbackLayerId;
+          fillsByLayer.get(targetId)?.push(img);
+        }
+        for (const stroke of strokesToRender) {
+          if (hiddenStrokeIds?.has(stroke.id)) continue;
+          if (cullRect && !boundsOverlap(stroke.bounds, cullRect)) continue;
+          const targetId =
+            stroke.layerId && validLayerIds.has(stroke.layerId)
+              ? stroke.layerId
+              : fallbackLayerId;
+          strokesByLayer.get(targetId)?.push(stroke);
+        }
+
+        for (const layer of pageLayers) {
+          if (!layer.visible) continue;
+          const layerFills = fillsByLayer.get(layer.id) ?? [];
+          const layerStrokes = strokesByLayer.get(layer.id) ?? [];
+          if (layerFills.length === 0 && layerStrokes.length === 0) continue;
+
+          if (layer.opacity >= 0.999 && layer.blendMode === 'source-over') {
+            for (const fill of layerFills) {
+              drawStaticImage(ctx, fill);
+            }
+            for (const stroke of layerStrokes) {
+              drawCommittedStroke(ctx, stroke, true, smartDarkActive, effectiveZoom);
+            }
+          } else {
+            let scratch = layerScratchCanvasRef.current;
+            if (!scratch) {
+              scratch = document.createElement('canvas');
+              layerScratchCanvasRef.current = scratch;
+            }
+            if (scratch.width !== canvas.width) scratch.width = canvas.width;
+            if (scratch.height !== canvas.height) scratch.height = canvas.height;
+            const sCtx = scratch.getContext('2d');
+            if (!sCtx) {
+              for (const fill of layerFills) {
+                drawStaticImage(ctx, fill);
+              }
+              for (const stroke of layerStrokes) {
+                drawCommittedStroke(ctx, stroke, true, smartDarkActive, effectiveZoom);
+              }
+              continue;
+            }
+            sCtx.setTransform(1, 0, 0, 1, 0, 0);
+            sCtx.clearRect(0, 0, scratch.width, scratch.height);
+            applyCanvasTransform(sCtx);
+            for (const fill of layerFills) {
+              drawStaticImage(sCtx, fill);
+            }
+            for (const stroke of layerStrokes) {
+              drawCommittedStroke(sCtx, stroke, true, smartDarkActive, effectiveZoom);
+            }
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+            ctx.globalCompositeOperation = layer.blendMode;
+            ctx.drawImage(scratch, 0, 0);
+            ctx.restore();
+          }
+        }
+      }
+
+      if (symmetryMode !== 'off') {
+        const symCx = isWhiteboard ? 0 : effectivePaper.width / 2;
+        const symCy = isWhiteboard ? 0 : effectivePaper.height / 2;
+        const minX = isWhiteboard ? visibleWorldBounds.minX : 0;
+        const minY = isWhiteboard ? visibleWorldBounds.minY : 0;
+        const maxX = isWhiteboard ? visibleWorldBounds.maxX : effectivePaper.width;
+        const maxY = isWhiteboard ? visibleWorldBounds.maxY : effectivePaper.height;
+        drawSymmetryGuides(
+          ctx,
+          symmetryMode,
+          symCx,
+          symCy,
+          minX,
+          minY,
+          maxX,
+          maxY,
+          1 / Math.max(0.01, effectiveZoom),
+        );
+      }
+
+      for (const tb of page.textboxes ?? []) {
+        if (
+          tb.id === activeTextboxId ||
+          tb.id === draggingTextboxId ||
+          hiddenDragTextboxIds.has(tb.id)
+        ) {
+          continue;
+        }
+        const tbBounds = getTextboxBounds(tb);
+        if (cullRect && !boundsOverlap(tbBounds, cullRect)) continue;
+        if (isWhiteboard && tb.fontSize * effectiveZoom < 2.5) {
+          const tbW = Math.max(0, tbBounds.maxX - tbBounds.minX);
+          const tbH = Math.max(0, tbBounds.maxY - tbBounds.minY);
+          if (Math.max(tbW, tbH) * effectiveZoom < 2) continue;
+          ctx.save();
+          ctx.globalAlpha = 0.32;
+          ctx.fillStyle = smartDarkActive ? '#E2E8F0' : tb.color;
+          ctx.fillRect(tbBounds.minX, tbBounds.minY, tbW, tbH);
+          ctx.restore();
+          continue;
+        }
+        drawCommittedTextbox(ctx, tb, smartDarkActive);
+      }
+    };
+
+    if (
+      isWhiteboardCameraPanZoom &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      staticDrawRafRef.current = window.requestAnimationFrame(() => {
+        staticDrawRafRef.current = null;
+        drawStatic();
+      });
+      return () => {
+        if (staticDrawRafRef.current !== null) {
+          window.cancelAnimationFrame(staticDrawRafRef.current);
+          staticDrawRafRef.current = null;
+        }
+      };
     }
+
+    drawStatic();
   }, [
     page.id,
     page.paper,
@@ -1085,7 +1234,9 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     visibleWorldBounds,
     applyCanvasTransform,
     liveErasedIds,
+    liveErasedImageIds,
     livePrecisionStrokes,
+    precisionFillTick,
     liveMultiDrag,
     liveStrokeScale,
     isOversizedPage,
@@ -1124,6 +1275,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       } | null,
       strokeScale: {
         strokeIds: string[];
+        imageIds: string[];
         originBounds: BoundingBox;
         targetBounds: BoundingBox;
       } | null,
@@ -1142,6 +1294,20 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
         useAppStore.getState().pages.find((p) => p.id === page.id) ?? page;
 
       if (strokeScale) {
+        if (strokeScale.imageIds.length > 0) {
+          const iSet = new Set(strokeScale.imageIds);
+          const sortedScaledImgs = [...(currentPage.images ?? [])]
+            .filter((im) => iSet.has(im.id) && im.isFill)
+            .sort((a, b) => a.zIndex - b.zIndex);
+          for (const im of sortedScaledImgs) {
+            const scaledImg = scaleFillImage(
+              im,
+              strokeScale.originBounds,
+              strokeScale.targetBounds,
+            );
+            drawCommittedImage(ctx, scaledImg, handleImageDecoded);
+          }
+        }
         const sSet = new Set(strokeScale.strokeIds);
         for (const stroke of currentPage.strokes) {
           if (!sSet.has(stroke.id)) continue;
@@ -1210,6 +1376,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     (
       preview: {
         strokeIds: string[];
+        imageIds: string[];
         originBounds: BoundingBox;
         targetBounds: BoundingBox;
       } | null,
@@ -1514,7 +1681,39 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     [clearHoldTimer, holdToSnapEnabled, triggerHoldToSnap],
   );
 
+  const isLayerEditableForFill = useCallback(
+    (layerId?: string): boolean => {
+      const layers = page.layers;
+      if (!layers || layers.length === 0) return true;
+      const layer = layerId
+        ? layers.find((l) => l.id === layerId)
+        : layers[0];
+      if (!layer) return true;
+      return layer.visible && !layer.locked;
+    },
+    [page.layers],
+  );
+
+  const visibleFillImages = useMemo(
+    () =>
+      (page.images ?? []).filter((im) => {
+        if (!im.isFill) return false;
+        const layers = page.layers;
+        if (!layers || layers.length === 0) return true;
+        const layer = im.layerId
+          ? layers.find((l) => l.id === im.layerId)
+          : layers[0];
+        return layer ? layer.visible : true;
+      }),
+    [page.images, page.layers],
+  );
+
   const sweepEraserSegment = (x1: number, y1: number, x2: number, y2: number) => {
+    const segMinX = Math.min(x1, x2) - eraserSize;
+    const segMaxX = Math.max(x1, x2) + eraserSize;
+    const segMinY = Math.min(y1, y2) - eraserSize;
+    const segMaxY = Math.max(y1, y2) + eraserSize;
+
     if (eraserMode === 'precision') {
       const base = workingStrokesRef.current ?? page.strokes;
       const result = eraseStrokesPrecisionSegment(base, x1, y1, x2, y2, eraserSize);
@@ -1523,19 +1722,71 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
         precisionErasedChangedRef.current = true;
         setLivePrecisionStrokes(result.strokes);
       }
+
+      let fillCarved = false;
+      for (const img of eraserStartImagesRef.current ?? page.images ?? []) {
+        if (!img.isFill || img.locked || !isLayerEditableForFill(img.layerId)) {
+          continue;
+        }
+        if (
+          segMaxX < img.x ||
+          segMinX > img.x + img.width ||
+          segMaxY < img.y ||
+          segMinY > img.y + img.height
+        ) {
+          continue;
+        }
+        let working = precisionFillWorkingRef.current.get(img.id);
+        if (!working) {
+          const created = createWorkingPrecisionFill(img);
+          if (created) {
+            precisionFillWorkingRef.current.set(img.id, created);
+            working = created;
+          }
+        }
+        if (
+          working &&
+          carvePrecisionFillSegment(working, x1, y1, x2, y2, eraserSize)
+        ) {
+          precisionErasedChangedRef.current = true;
+          fillCarved = true;
+        }
+      }
+      if (fillCarved) {
+        setPrecisionFillTick((t) => t + 1);
+      }
       return;
     }
 
-    let added = false;
+    let addedStroke = false;
     for (const stroke of page.strokes) {
       if (stroke.locked || erasedSetRef.current.has(stroke.id)) continue;
       if (doesEraserHitStroke(x1, y1, x2, y2, eraserSize, stroke)) {
         erasedSetRef.current.add(stroke.id);
-        added = true;
+        addedStroke = true;
       }
     }
-    if (added) {
+    if (addedStroke) {
       setLiveErasedIds(Array.from(erasedSetRef.current));
+    }
+
+    let addedImage = false;
+    for (const img of page.images ?? []) {
+      if (
+        !img.isFill ||
+        img.locked ||
+        !isLayerEditableForFill(img.layerId) ||
+        erasedImageSetRef.current.has(img.id)
+      ) {
+        continue;
+      }
+      if (doesEraserHitFillImage(x1, y1, x2, y2, eraserSize, img)) {
+        erasedImageSetRef.current.add(img.id);
+        addedImage = true;
+      }
+    }
+    if (addedImage) {
+      setLiveErasedImageIds(Array.from(erasedImageSetRef.current));
     }
   };
 
@@ -1817,6 +2068,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
 
       const pointerId = e.pointerId;
       const startPt = toPagePoint(e.clientX, e.clientY);
+      eraserHoverPointRef.current = null;
       lassoPointsRef.current = [startPt];
       onRecordCursorPoint(page.id, startPt.x, startPt.y);
 
@@ -1986,7 +2238,6 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   const handleSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 2) return;
     if (
-      (activeTool !== 'pen' && activeTool !== 'pan') ||
       spacePressed ||
       isPanning ||
       isPointerActiveRef.current ||
@@ -2009,10 +2260,12 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     const selectedImgHit = (page.images ?? []).some(
       (im) =>
         selectedImageIds.includes(im.id) &&
-        pt.x >= im.x - 4 &&
-        pt.x <= im.x + im.width + 4 &&
-        pt.y >= im.y - 4 &&
-        pt.y <= im.y + im.height + 4,
+        (im.isFill
+          ? isPointOnFillImage(pt.x, pt.y, im, 4)
+          : pt.x >= im.x - 4 &&
+            pt.x <= im.x + im.width + 4 &&
+            pt.y >= im.y - 4 &&
+            pt.y <= im.y + im.height + 4),
     );
     if (selectedImgHit) return;
 
@@ -2076,6 +2329,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setHoveredStrokeId(null);
+        setHoveredFillImageId(null);
         if (e.shiftKey) {
           toggleElementInSelection(page.id, { kind: 'stroke', id: hitStroke.id });
           return;
@@ -2084,6 +2338,29 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
           strokeIds: [hitStroke.id],
           textboxIds: [],
           imageIds: [],
+        });
+        setUnifiedSelection(page.id, expanded, { expandGroups: false });
+        const summary = getSelectionSummary(page, expanded);
+        if (!summary.anyLocked) {
+          startMultiDrag(e, expanded);
+        }
+        return;
+      }
+
+      const hitFill = hitTestFillImage(x, y, visibleFillImages, 4);
+      if (hitFill) {
+        e.preventDefault();
+        e.stopPropagation();
+        setHoveredStrokeId(null);
+        setHoveredFillImageId(null);
+        if (e.shiftKey) {
+          toggleElementInSelection(page.id, { kind: 'image', id: hitFill.id });
+          return;
+        }
+        const expanded = expandSelectionWithGroups(page, {
+          strokeIds: [],
+          textboxIds: [],
+          imageIds: [hitFill.id],
         });
         setUnifiedSelection(page.id, expanded, { expandGroups: false });
         const summary = getSelectionSummary(page, expanded);
@@ -2163,47 +2440,199 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     if (activeTool === 'fill') {
       e.preventDefault();
       e.stopPropagation();
-      const sCanvas = staticCanvasRef.current;
-      if (sCanvas && sCanvas.width > 0 && sCanvas.height > 0 && !isWhiteboard) {
-        const sRect = sCanvas.getBoundingClientRect();
-        const normX = (e.clientX - sRect.left) / Math.max(1, sRect.width);
-        const normY = (e.clientY - sRect.top) / Math.max(1, sRect.height);
+
+      const ensuredFillLayers = ensurePageLayers(page);
+      const selectedFillLayerId =
+        activeLayerIdByPage[page.id] ??
+        ensuredFillLayers[ensuredFillLayers.length - 1]?.id;
+      const activeFillLayer =
+        ensuredFillLayers.find((l) => l.id === selectedFillLayerId) ??
+        ensuredFillLayers[0];
+      if (activeFillLayer?.locked) {
+        showSnapBadge('Active layer is locked');
+        return;
+      }
+      if (activeFillLayer && !activeFillLayer.visible) {
+        showSnapBadge('Active layer is hidden');
+        return;
+      }
+
+      const commitFilledRegionImage = (
+        filled: FloodFillResult,
+        placeAboveExistingImages: boolean,
+      ) => {
+        const now = Date.now();
+        const imgs = page.images ?? [];
+        const zIndex = placeAboveExistingImages
+          ? imgs.reduce((m, im) => Math.max(m, im.zIndex), 0) + 1
+          : Math.max(0, imgs.reduce((m, im) => Math.min(m, im.zIndex), 1) - 1);
+        let fillLayerId = page.layers?.length ? selectedFillLayerId : undefined;
+        if (filled.enclosingStrokeIds.length > 0 && page.layers?.length) {
+          const encSet = new Set(filled.enclosingStrokeIds);
+          const strokeLayerId = page.strokes.find(
+            (s) => encSet.has(s.id) && s.layerId,
+          )?.layerId;
+          if (strokeLayerId) {
+            fillLayerId = strokeLayerId;
+          }
+        }
+        const fillImg: PageImage = {
+          id: createId(),
+          dataUrl: filled.dataUrl,
+          x: filled.x,
+          y: filled.y,
+          width: filled.width,
+          height: filled.height,
+          naturalWidth: filled.naturalWidth,
+          naturalHeight: filled.naturalHeight,
+          crop: { x: 0, y: 0, width: 1, height: 1 },
+          borderRadius: 0,
+          opacity: 1,
+          flipX: false,
+          flipY: false,
+          zIndex,
+          isFill: true,
+          fillColor: inkColor,
+          ...(fillLayerId ? { layerId: fillLayerId } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+        commitFillRegion(page.id, fillImg, filled.enclosingStrokeIds);
+      };
+
+      const pageLayers = page.layers;
+      const visibleLayerIds =
+        pageLayers && pageLayers.length > 0
+          ? new Set(pageLayers.filter((l) => l.visible).map((l) => l.id))
+          : null;
+      const fallbackLayerId =
+        pageLayers && pageLayers.length > 0 ? pageLayers[0].id : null;
+
+      if (isWhiteboard) {
+        const { x: worldX, y: worldY } = toPagePoint(e.clientX, e.clientY);
+        const filled = computeWhiteboardEnclosedFill(
+          page.strokes,
+          worldX,
+          worldY,
+          inkColor,
+          {
+            visibleLayerIds,
+            fallbackLayerId,
+            smartDark: smartDarkActive,
+            growPx: fillGrow,
+          },
+        );
+        if (filled) {
+          commitFilledRegionImage(filled, true);
+          showSnapBadge('ColorDrop filled');
+        } else {
+          showSnapBadge('Click inside an enclosed shape to fill');
+        }
+        return;
+      }
+
+      const pagePt = toPagePoint(e.clientX, e.clientY);
+      const hasOverlappingPhoto = (page.images ?? []).some((im) => {
+        if (im.isFill) return false;
+        const b = getImageBounds(im);
+        return (
+          pagePt.x >= b.minX &&
+          pagePt.x <= b.maxX &&
+          pagePt.y >= b.minY &&
+          pagePt.y <= b.maxY
+        );
+      });
+
+      if (!page.pdfBackground && !hasOverlappingPhoto && page.strokes.length > 0) {
+        const enclosedFill = computeWhiteboardEnclosedFill(
+          page.strokes,
+          pagePt.x,
+          pagePt.y,
+          inkColor,
+          {
+            visibleLayerIds,
+            fallbackLayerId,
+            smartDark: smartDarkActive,
+            growPx: fillGrow,
+          },
+        );
+        if (enclosedFill) {
+          commitFilledRegionImage(enclosedFill, true);
+          showSnapBadge('ColorDrop filled');
+          return;
+        }
+      }
+
+      // Build a clean content-only canvas (flat paper + optional PDF + images, NO ruled/grid/dot lines)
+      // so paper ruling never splits a filled shape into horizontal bands.
+      const pageW = Math.max(1, page.paper.width);
+      const pageH = Math.max(1, page.paper.height);
+      const contentScale = Math.min(2, 2048 / Math.max(pageW, pageH));
+      const contentW = Math.max(1, Math.round(pageW * contentScale));
+      const contentH = Math.max(1, Math.round(pageH * contentScale));
+      const contentCanvas = document.createElement('canvas');
+      contentCanvas.width = contentW;
+      contentCanvas.height = contentH;
+      const contentCtx = contentCanvas.getContext('2d');
+      if (contentCtx) {
+        contentCtx.setTransform(contentScale, 0, 0, contentScale, 0, 0);
+        if (page.pdfBackground) {
+          contentCtx.fillStyle = smartDarkActive ? '#131B2E' : '#FFFFFF';
+          contentCtx.fillRect(0, 0, pageW, pageH);
+          if (pdfBitmapRef.current && pdfBitmapRef.current.width > 0) {
+            if (smartDarkActive) {
+              contentCtx.save();
+              contentCtx.filter = 'invert(0.88) hue-rotate(180deg) contrast(0.95) brightness(0.95)';
+              contentCtx.drawImage(pdfBitmapRef.current, 0, 0, pageW, pageH);
+              contentCtx.restore();
+            } else {
+              contentCtx.drawImage(pdfBitmapRef.current, 0, 0, pageW, pageH);
+            }
+          }
+        } else {
+          contentCtx.fillStyle = effectivePaper.paperColor || '#FFFFFF';
+          contentCtx.fillRect(0, 0, pageW, pageH);
+        }
+
+        const pageImages = page.images ?? [];
+        if (pageImages.length > 0) {
+          const sortedImages =
+            pageImages.length > 1
+              ? [...pageImages].sort((a, b) => a.zIndex - b.zIndex)
+              : pageImages;
+          for (const img of sortedImages) {
+            drawCommittedImage(contentCtx, img, handleImageDecoded);
+          }
+        }
+
+        const normX = pagePt.x / pageW;
+        const normY = pagePt.y / pageH;
         const filled = computeFloodFillRegion(
-          sCanvas,
+          contentCanvas,
           normX,
           normY,
           inkColor,
-          page.paper.width,
-          page.paper.height,
+          pageW,
+          pageH,
+          36,
+          {
+            barrierStrokes: page.strokes,
+            visibleLayerIds,
+            fallbackLayerId,
+            growPx: fillGrow,
+          },
         );
+        contentCanvas.width = 0;
+        contentCanvas.height = 0;
         if (filled) {
-          const now = Date.now();
-          const minZ = (page.images ?? []).reduce((m, im) => Math.min(m, im.zIndex), 1);
-          const fillImg: PageImage = {
-            id: createId(),
-            dataUrl: filled.dataUrl,
-            x: filled.x,
-            y: filled.y,
-            width: filled.width,
-            height: filled.height,
-            naturalWidth: filled.naturalWidth,
-            naturalHeight: filled.naturalHeight,
-            crop: { x: 0, y: 0, width: 1, height: 1 },
-            borderRadius: 0,
-            opacity: 1,
-            flipX: false,
-            flipY: false,
-            zIndex: Math.max(0, minZ - 1),
-            createdAt: now,
-            updatedAt: now,
-          };
-          addPageImages(page.id, [fillImg]);
+          commitFilledRegionImage(filled, true);
           showSnapBadge('ColorDrop filled');
         } else {
           showSnapBadge('Nothing to fill here');
         }
-      } else if (isWhiteboard) {
-        showSnapBadge('Fill works on bounded Drawing Board pages');
+      } else {
+        contentCanvas.width = 0;
+        contentCanvas.height = 0;
       }
       return;
     }
@@ -2272,14 +2701,20 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       activeWordBoundsRef.current = null;
       lastEraserPointRef.current = { x, y };
       eraserHoverPointRef.current = { x, y };
+      for (const working of precisionFillWorkingRef.current.values()) {
+        releaseWorkingPrecisionFill(working);
+      }
+      precisionFillWorkingRef.current.clear();
       if (eraserMode === 'precision') {
         const baseline = [...page.strokes];
         eraserStartStrokesRef.current = baseline;
+        eraserStartImagesRef.current = [...(page.images ?? [])];
         workingStrokesRef.current = baseline;
         precisionErasedChangedRef.current = false;
         setLivePrecisionStrokes(null);
       } else {
         erasedSetRef.current = new Set();
+        erasedImageSetRef.current = new Set();
       }
       sweepEraserSegment(x, y, x, y);
       renderActiveFrame();
@@ -2301,6 +2736,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
         if (hoveredTextboxId !== null) setHoveredTextboxId(null);
         if (hoveredTextboxOnText) setHoveredTextboxOnText(false);
         if (hoveredStrokeId !== null) setHoveredStrokeId(null);
+        if (hoveredFillImageId !== null) setHoveredFillImageId(null);
         return;
       }
       const hitTb = hitTestTextbox(hoverPt.x, hoverPt.y, page.textboxes ?? []);
@@ -2320,8 +2756,20 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
         if (nextStHover !== hoveredStrokeId) {
           setHoveredStrokeId(nextStHover);
         }
-      } else if (hoveredStrokeId !== null) {
-        setHoveredStrokeId(null);
+        const hitFill = nextStHover
+          ? null
+          : hitTestFillImage(hoverPt.x, hoverPt.y, visibleFillImages, 4);
+        const nextFillHover = hitFill ? hitFill.id : null;
+        if (nextFillHover !== hoveredFillImageId) {
+          setHoveredFillImageId(nextFillHover);
+        }
+      } else {
+        if (hoveredStrokeId !== null) {
+          setHoveredStrokeId(null);
+        }
+        if (hoveredFillImageId !== null) {
+          setHoveredFillImageId(null);
+        }
       }
       return;
     }
@@ -2545,6 +2993,30 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
           const p0 = rawPoints[0];
           rawPoints.push({ ...p0, x: p0.x + 0.25, y: p0.y + 0.25 });
         }
+
+        if (
+          scribbleToEraseEnabled &&
+          symmetryMode === 'off' &&
+          isScribbleEraseGesture(rawPoints, size)
+        ) {
+          const targets = findScribbleEraseTargets(rawPoints, size, page);
+          const hasTargets =
+            targets.strokeIds.length > 0 ||
+            targets.textboxIds.length > 0 ||
+            targets.imageIds.length > 0;
+          if (hasTargets) {
+            commitScribbleErase(page.id, targets);
+            playUiSound('delete');
+            activePointsRef.current = [];
+            snappedShapeRef.current = null;
+            lastDrawPointRef.current = null;
+            shiftKeyDownRef.current = false;
+            recentPenTextboxTapsRef.current = [];
+            clearActiveCanvas();
+            return;
+          }
+        }
+
         const symCx = isWhiteboard ? 0 : page.paper.width / 2;
         const symCy = isWhiteboard ? 0 : page.paper.height / 2;
         const branches = getSymmetryBranches(rawPoints, symmetryMode, symCx, symCy);
@@ -2635,21 +3107,62 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     } else if (activeTool === 'eraser') {
       if (eraserMode === 'precision') {
         const startStrokes = eraserStartStrokesRef.current;
+        const startImages = eraserStartImagesRef.current;
         const endStrokes = workingStrokesRef.current;
         const didChange = precisionErasedChangedRef.current;
         eraserStartStrokesRef.current = null;
+        eraserStartImagesRef.current = null;
         workingStrokesRef.current = null;
         precisionErasedChangedRef.current = false;
         setLivePrecisionStrokes(null);
+
+        const workingMap = precisionFillWorkingRef.current;
+        let nextImages: PageImage[] | undefined;
+        if (didChange && startImages && workingMap.size > 0) {
+          const rebuiltImages: PageImage[] = [];
+          let anyImageUpdated = false;
+          for (const im of startImages) {
+            const working = workingMap.get(im.id);
+            if (!working || !working.dirty) {
+              if (working) releaseWorkingPrecisionFill(working);
+              rebuiltImages.push(im);
+              continue;
+            }
+            const finalized = finalizeWorkingPrecisionFill(working);
+            anyImageUpdated = true;
+            if (finalized) {
+              rebuiltImages.push(finalized);
+            }
+          }
+          if (anyImageUpdated) {
+            nextImages = rebuiltImages;
+          }
+        } else {
+          for (const working of workingMap.values()) {
+            releaseWorkingPrecisionFill(working);
+          }
+        }
+        workingMap.clear();
+        setPrecisionFillTick((t) => t + 1);
+
         if (didChange && startStrokes && endStrokes) {
-          commitPrecisionErase(page.id, startStrokes, endStrokes);
+          commitPrecisionErase(
+            page.id,
+            startStrokes,
+            endStrokes,
+            startImages ?? undefined,
+            nextImages,
+          );
         }
       } else {
         const toDelete = Array.from(erasedSetRef.current);
+        const toDeleteImages = Array.from(erasedImageSetRef.current);
         erasedSetRef.current = new Set();
+        erasedImageSetRef.current = new Set();
         setLiveErasedIds([]);
-        if (toDelete.length > 0) {
-          commitEraseStrokes(page.id, toDelete);
+        setLiveErasedImageIds([]);
+        if (toDelete.length > 0 || toDeleteImages.length > 0) {
+          commitEraseStrokes(page.id, toDelete, toDeleteImages);
         }
       }
       lastEraserPointRef.current = null;
@@ -2686,6 +3199,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   };
 
   useEffect(() => {
+    const workingMap = precisionFillWorkingRef.current;
     return () => {
       clearHoldTimer();
       resetHandwritingSession();
@@ -2693,6 +3207,10 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       marqueeCleanupRef.current?.();
       rightClickLassoCleanupRef.current?.();
       contextMenuSuppressCleanupRef.current?.();
+      for (const working of workingMap.values()) {
+        releaseWorkingPrecisionFill(working);
+      }
+      workingMap.clear();
       if (snapToastTimerRef.current !== null) {
         window.clearTimeout(snapToastTimerRef.current);
       }
@@ -2736,7 +3254,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
 
   const handleCanvasContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const { x, y } = toPagePoint(e.clientX, e.clientY);
-    const restrictToSelected = activeTool === 'pen' || activeTool === 'pan';
+    const restrictToSelected = true;
     const hit = hitTestTextbox(x, y, page.textboxes ?? []);
     if (hit) {
       const isTbSelected =
@@ -2785,6 +3303,30 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       });
       return;
     }
+    const hitFill = hitTestFillImage(x, y, visibleFillImages, 4);
+    if (hitFill) {
+      const isFillSelected = selectedImageIds.includes(hitFill.id);
+      if (restrictToSelected && !isFillSelected) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (!isFillSelected) {
+        setUnifiedSelection(
+          page.id,
+          { strokeIds: [], textboxIds: [], imageIds: [hitFill.id] },
+          { expandGroups: true },
+        );
+      }
+      onContextMenuRequest({
+        pageId: page.id,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        targetType: 'lasso',
+      });
+      return;
+    }
     if (restrictToSelected) {
       e.preventDefault();
     }
@@ -2802,23 +3344,49 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
   }, [hoveredTextboxId, activeTextboxId, selectedTextboxIds, page.textboxes]);
 
   const hoveredStrokeBounds = useMemo(() => {
-    if (!hoveredStrokeId || activeTool !== 'pan' || spacePressed) return null;
-    if (lassoSelection?.pageId === page.id && lassoSelection.strokeIds.includes(hoveredStrokeId)) {
-      return null;
+    if (activeTool !== 'pan' || spacePressed) return null;
+    if (hoveredStrokeId) {
+      if (
+        lassoSelection?.pageId === page.id &&
+        lassoSelection.strokeIds.includes(hoveredStrokeId)
+      ) {
+        return null;
+      }
+      const st = page.strokes.find((s) => s.id === hoveredStrokeId);
+      if (!st) return null;
+      if (st.groupId || st.fillGroupId) {
+        const expanded = expandSelectionWithGroups(page, {
+          strokeIds: [st.id],
+          textboxIds: [],
+          imageIds: [],
+        });
+        return getSelectionSummary(page, expanded).combinedBounds;
+      }
+      return st.bounds;
     }
-    const st = page.strokes.find((s) => s.id === hoveredStrokeId);
-    if (!st) return null;
-    if (st.groupId) {
+    if (hoveredFillImageId) {
+      if (selectedImageIds.includes(hoveredFillImageId)) {
+        return null;
+      }
+      const im = (page.images ?? []).find((img) => img.id === hoveredFillImageId);
+      if (!im) return null;
       const expanded = expandSelectionWithGroups(page, {
-        strokeIds: [st.id],
+        strokeIds: [],
         textboxIds: [],
-        imageIds: [],
+        imageIds: [im.id],
       });
-      const summary = getSelectionSummary(page, expanded);
-      return summary.combinedBounds;
+      return getSelectionSummary(page, expanded).combinedBounds;
     }
-    return st.bounds;
-  }, [hoveredStrokeId, activeTool, spacePressed, lassoSelection, page]);
+    return null;
+  }, [
+    hoveredStrokeId,
+    hoveredFillImageId,
+    activeTool,
+    spacePressed,
+    lassoSelection,
+    selectedImageIds,
+    page,
+  ]);
 
   const cursorClass = isPanning
     ? 'cursor-grabbing'
@@ -3098,6 +3666,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
         onPointerLeave={() => {
           setHoveredTextboxId(null);
           setHoveredStrokeId(null);
+          setHoveredFillImageId(null);
           if (!isPointerActiveRef.current && activeTool === 'eraser') {
             eraserHoverPointRef.current = null;
             clearActiveCanvas();

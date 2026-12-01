@@ -1,15 +1,25 @@
 // @vitest-environment jsdom
+import 'fake-indexeddb/auto';
+import React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearImageElementCache,
   drawCommittedImage,
 } from '../../canvas/imageRenderer';
-import type { PageImage } from '../../types/notes';
+import { PageCanvas } from '../../components/editor/PageCanvas';
+import { DEFAULT_PAPER_CONFIG } from '../../constants/papers';
+import type { Page, PageImage } from '../../types/notes';
 import {
   buildPlacedPageImage,
+  computeBoundedPageBacking,
+  MAX_BOUNDED_PAGE_BACKING_DIMENSION,
   MAX_IMAGE_LONGEST_EDGE,
   processUploadedImage,
 } from '../imageImport';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('Infinite Whiteboard high-resolution image fidelity', () => {
   const OriginalImage = globalThis.Image;
@@ -183,5 +193,140 @@ describe('Infinite Whiteboard high-resolution image fidelity', () => {
     drawCommittedImage(mockCtx, sampleImg);
     expect(mockCtx.drawImage).toHaveBeenCalledTimes(1);
     expect(smoothedStates).toEqual([{ enabled: true, quality: 'high' }]);
+  });
+
+  it('preserves 1:1 quality on bounded normal pages, enforces >=2x DPR backing with photos, and avoids stretching thin strips', async () => {
+    const letterPaper = { width: 816, height: 1056 };
+
+    // 600x400 pasted screenshot fits 1:1 at native resolution on Standard Letter
+    const placedNative = buildPlacedPageImage({
+      dataUrl: 'data:image/png;base64,shot',
+      naturalWidth: 600,
+      naturalHeight: 400,
+      paper: letterPaper,
+      centerX: 408,
+      centerY: 528,
+      zIndex: 1,
+      unbounded: false,
+    });
+    expect(placedNative.width).toBe(600);
+    expect(placedNative.height).toBe(400);
+
+    // Wide 4K screenshot scales cleanly within 85% width preserving exact 16:9 ratio
+    const placed4kBounded = buildPlacedPageImage({
+      dataUrl: 'data:image/png;base64,4kshot',
+      naturalWidth: 3840,
+      naturalHeight: 2160,
+      paper: letterPaper,
+      centerX: 408,
+      centerY: 528,
+      zIndex: 2,
+      unbounded: false,
+    });
+    expect(placed4kBounded.width).toBeCloseTo(693.6, 2);
+    expect(placed4kBounded.height).toBeCloseTo(390.15, 2);
+    expect(placed4kBounded.width / placed4kBounded.height).toBeCloseTo(16 / 9, 3);
+
+    // Wide thin toolbar clip (1200x48) keeps exact 25:1 aspect ratio
+    const placedToolbar = buildPlacedPageImage({
+      dataUrl: 'data:image/png;base64,bar',
+      naturalWidth: 1200,
+      naturalHeight: 48,
+      paper: letterPaper,
+      centerX: 408,
+      centerY: 528,
+      zIndex: 3,
+      unbounded: false,
+    });
+    expect(placedToolbar.width).toBeCloseTo(693.6, 2);
+    expect(placedToolbar.height).toBeCloseTo(27.74, 2);
+    expect(placedToolbar.width / placedToolbar.height).toBeCloseTo(1200 / 48, 2);
+
+    // Bounded backing resolution enforces >= 2x effective DPR for photo pages and 6144px cap
+    expect(MAX_BOUNDED_PAGE_BACKING_DIMENSION).toBe(6144);
+    const backingWithPhoto = computeBoundedPageBacking({
+      paperWidth: 816,
+      paperHeight: 1056,
+      zoom: 1,
+      dpr: 1,
+      hasPhotoImages: true,
+    });
+    expect(backingWithPhoto.effectiveDpr).toBe(2);
+    expect(backingWithPhoto.renderScale).toBe(2);
+    expect(backingWithPhoto.backingWidth).toBe(1632);
+    expect(backingWithPhoto.backingHeight).toBe(2112);
+    expect(backingWithPhoto.isOversizedPage).toBe(false);
+
+    // Mounted PageCanvas on 1x DPR renders static-canvas-1 at 2x backing (1632x2112) when page has a pasted photo
+    const origDpr = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+    const mock2dCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      rect: vi.fn(),
+      arc: vi.fn(),
+      clip: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      drawImage: vi.fn(),
+      fillStyle: '#FFFFFF',
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high' as ImageSmoothingQuality,
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      mock2dCtx as unknown as CanvasRenderingContext2D,
+    );
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const samplePage: Page = {
+      id: 'bounded-hq-page',
+      notebookId: 'bounded-hq-nb',
+      paper: { ...DEFAULT_PAPER_CONFIG },
+      strokes: [],
+      textboxes: [],
+      images: [placedNative],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(PageCanvas, {
+            page: samplePage,
+            pageNumber: 1,
+            totalPages: 1,
+            zoom: 1,
+            spacePressed: false,
+            onFocusPage: vi.fn(),
+            onRecordCursorPoint: vi.fn(),
+            onContextMenuRequest: vi.fn(),
+          }),
+        );
+      });
+
+      const staticCanvas = container.querySelector<HTMLCanvasElement>('[data-testid="static-canvas-1"]')!;
+      expect(staticCanvas.width).toBe(1632);
+      expect(staticCanvas.height).toBe(2112);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      Object.defineProperty(window, 'devicePixelRatio', { value: origDpr, configurable: true });
+    }
   });
 });

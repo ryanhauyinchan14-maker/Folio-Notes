@@ -30,6 +30,9 @@ export interface SelectionSummary {
   strokeCount: number;
   textboxCount: number;
   imageCount: number;
+  fillImageCount: number;
+  photoImageCount: number;
+  isDrawingOnly: boolean;
   groupIds: string[];
   isSingleGroup: boolean;
   canGroup: boolean;
@@ -65,8 +68,8 @@ export function mergeBounds(boxes: BoundingBox[]): BoundingBox | null {
 }
 
 /**
- * Expands a page selection so selecting any member of a group selects every
- * member sharing that `groupId` across strokes, textboxes, and images.
+ * Expands a page selection so selecting any member of a group or ColorDrop fill weld
+ * selects every member sharing that `groupId` or `fillGroupId` across strokes, textboxes, and images.
  */
 export function expandSelectionWithGroups(
   page: Pick<Page, 'strokes' | 'textboxes' | 'images'>,
@@ -76,33 +79,78 @@ export function expandSelectionWithGroups(
   const tbSet = new Set(sel.textboxIds);
   const imgSet = new Set(sel.imageIds);
   const groupIds = new Set<string>();
+  const fillGroupIds = new Set<string>();
+  const textboxes = page.textboxes ?? [];
+  const images = page.images ?? [];
 
-  for (const s of page.strokes) {
-    if (strokeSet.has(s.id) && s.groupId) groupIds.add(s.groupId);
-  }
-  for (const tb of page.textboxes ?? []) {
-    if (tbSet.has(tb.id) && tb.groupId) groupIds.add(tb.groupId);
-  }
-  for (const im of page.images ?? []) {
-    if (imgSet.has(im.id) && im.groupId) groupIds.add(im.groupId);
-  }
+  let changed = true;
+  while (changed) {
+    changed = false;
 
-  if (groupIds.size > 0) {
     for (const s of page.strokes) {
-      if (s.groupId && groupIds.has(s.groupId)) strokeSet.add(s.id);
+      if (!strokeSet.has(s.id)) continue;
+      if (s.groupId && !groupIds.has(s.groupId)) {
+        groupIds.add(s.groupId);
+        changed = true;
+      }
+      if (s.fillGroupId && !fillGroupIds.has(s.fillGroupId)) {
+        fillGroupIds.add(s.fillGroupId);
+        changed = true;
+      }
     }
-    for (const tb of page.textboxes ?? []) {
-      if (tb.groupId && groupIds.has(tb.groupId)) tbSet.add(tb.id);
+    for (const tb of textboxes) {
+      if (!tbSet.has(tb.id)) continue;
+      if (tb.groupId && !groupIds.has(tb.groupId)) {
+        groupIds.add(tb.groupId);
+        changed = true;
+      }
     }
-    for (const im of page.images ?? []) {
-      if (im.groupId && groupIds.has(im.groupId)) imgSet.add(im.id);
+    for (const im of images) {
+      if (!imgSet.has(im.id)) continue;
+      if (im.groupId && !groupIds.has(im.groupId)) {
+        groupIds.add(im.groupId);
+        changed = true;
+      }
+      if (im.fillGroupId && !fillGroupIds.has(im.fillGroupId)) {
+        fillGroupIds.add(im.fillGroupId);
+        changed = true;
+      }
+    }
+
+    if (groupIds.size > 0 || fillGroupIds.size > 0) {
+      for (const s of page.strokes) {
+        if (
+          !strokeSet.has(s.id) &&
+          ((s.groupId && groupIds.has(s.groupId)) ||
+            (s.fillGroupId && fillGroupIds.has(s.fillGroupId)))
+        ) {
+          strokeSet.add(s.id);
+          changed = true;
+        }
+      }
+      for (const tb of textboxes) {
+        if (!tbSet.has(tb.id) && tb.groupId && groupIds.has(tb.groupId)) {
+          tbSet.add(tb.id);
+          changed = true;
+        }
+      }
+      for (const im of images) {
+        if (
+          !imgSet.has(im.id) &&
+          ((im.groupId && groupIds.has(im.groupId)) ||
+            (im.fillGroupId && fillGroupIds.has(im.fillGroupId)))
+        ) {
+          imgSet.add(im.id);
+          changed = true;
+        }
+      }
     }
   }
 
   return {
     strokeIds: page.strokes.filter((s) => strokeSet.has(s.id)).map((s) => s.id),
-    textboxIds: (page.textboxes ?? []).filter((t) => tbSet.has(t.id)).map((t) => t.id),
-    imageIds: (page.images ?? []).filter((i) => imgSet.has(i.id)).map((i) => i.id),
+    textboxIds: textboxes.filter((t) => tbSet.has(t.id)).map((t) => t.id),
+    imageIds: images.filter((i) => imgSet.has(i.id)).map((i) => i.id),
   };
 }
 
@@ -122,6 +170,7 @@ export function getSelectionSummary(
   const selectedImages = (page.images ?? []).filter((i) => imgSet.has(i.id));
 
   const groupIdSet = new Set<string>();
+  const logicalUnitKeys = new Set<string>();
   let allShareSingleGroup = true;
   let sharedGroupCandidate: string | null = null;
   let lockedCount = 0;
@@ -140,16 +189,29 @@ export function getSelectionSummary(
     }
   };
 
-  for (const s of selectedStrokes) inspectItem(s.groupId, s.locked);
-  for (const tb of selectedTextboxes) inspectItem(tb.groupId, tb.locked);
-  for (const im of selectedImages) inspectItem(im.groupId, im.locked);
+  for (const s of selectedStrokes) {
+    inspectItem(s.groupId, s.locked);
+    logicalUnitKeys.add(s.fillGroupId ? `fg:${s.fillGroupId}` : `s:${s.id}`);
+  }
+  for (const tb of selectedTextboxes) {
+    inspectItem(tb.groupId, tb.locked);
+    logicalUnitKeys.add(`tb:${tb.id}`);
+  }
+  for (const im of selectedImages) {
+    inspectItem(im.groupId, im.locked);
+    logicalUnitKeys.add(im.fillGroupId ? `fg:${im.fillGroupId}` : `img:${im.id}`);
+  }
 
+  const fillImageCount = selectedImages.filter((im) => im.isFill).length;
+  const photoImageCount = selectedImages.length - fillImageCount;
   const totalCount =
     selectedStrokes.length + selectedTextboxes.length + selectedImages.length;
+  const isDrawingOnly =
+    totalCount > 0 && selectedTextboxes.length === 0 && photoImageCount === 0;
   const groupIds = Array.from(groupIdSet);
   const isSingleGroup =
     totalCount >= 2 && groupIds.length === 1 && allShareSingleGroup;
-  const canGroup = totalCount >= 2 && !isSingleGroup;
+  const canGroup = logicalUnitKeys.size >= 2 && !isSingleGroup;
   const canUngroup = groupIds.length > 0;
   const allLocked = totalCount > 0 && lockedCount === totalCount;
   const anyLocked = lockedCount > 0;
@@ -165,6 +227,9 @@ export function getSelectionSummary(
     strokeCount: selectedStrokes.length,
     textboxCount: selectedTextboxes.length,
     imageCount: selectedImages.length,
+    fillImageCount,
+    photoImageCount,
+    isDrawingOnly,
     groupIds,
     isSingleGroup,
     canGroup,
@@ -176,8 +241,8 @@ export function getSelectionSummary(
 }
 
 /**
- * Re-maps `groupId` values consistently across cloned strokes, textboxes, and images
- * so duplicated, pasted, or cloned groups stay independent of originals.
+ * Re-maps `groupId` and `fillGroupId` values consistently across cloned strokes,
+ * textboxes, and images so duplicated, pasted, or cloned shapes stay independent of originals.
  */
 export function remapGroupIdsForClones(
   strokes: Stroke[],
@@ -186,12 +251,13 @@ export function remapGroupIdsForClones(
   clearLock = true,
 ): { strokes: Stroke[]; textboxes: Textbox[]; images: PageImage[] } {
   const map = new Map<string, string>();
-  const mapGroup = (gid?: string): string | undefined => {
+  const fillMap = new Map<string, string>();
+  const mapId = (idMap: Map<string, string>, gid?: string): string | undefined => {
     if (!gid) return undefined;
-    let next = map.get(gid);
+    let next = idMap.get(gid);
     if (!next) {
       next = createId();
-      map.set(gid, next);
+      idMap.set(gid, next);
     }
     return next;
   };
@@ -199,17 +265,19 @@ export function remapGroupIdsForClones(
   return {
     strokes: strokes.map((s) => ({
       ...s,
-      groupId: mapGroup(s.groupId),
+      groupId: mapId(map, s.groupId),
+      fillGroupId: mapId(fillMap, s.fillGroupId),
       locked: clearLock ? undefined : s.locked,
     })),
     textboxes: textboxes.map((t) => ({
       ...t,
-      groupId: mapGroup(t.groupId),
+      groupId: mapId(map, t.groupId),
       locked: clearLock ? undefined : t.locked,
     })),
     images: images.map((im) => ({
       ...im,
-      groupId: mapGroup(im.groupId),
+      groupId: mapId(map, im.groupId),
+      fillGroupId: mapId(fillMap, im.fillGroupId),
       locked: clearLock ? undefined : im.locked,
     })),
   };
@@ -266,7 +334,16 @@ export function computeAlignedElements(
 
   for (const s of page.strokes) {
     if (!strokeSet.has(s.id) || s.locked) continue;
-    pushToUnit(s.groupId ? `group:${s.groupId}` : `s:${s.id}`, 'stroke', s.id, s.bounds);
+    pushToUnit(
+      s.groupId
+        ? `group:${s.groupId}`
+        : s.fillGroupId
+          ? `fill:${s.fillGroupId}`
+          : `s:${s.id}`,
+      'stroke',
+      s.id,
+      s.bounds,
+    );
   }
   for (const tb of page.textboxes ?? []) {
     if (!tbSet.has(tb.id) || tb.locked) continue;
@@ -280,7 +357,11 @@ export function computeAlignedElements(
   for (const im of page.images ?? []) {
     if (!imgSet.has(im.id) || im.locked) continue;
     pushToUnit(
-      im.groupId ? `group:${im.groupId}` : `img:${im.id}`,
+      im.groupId
+        ? `group:${im.groupId}`
+        : im.fillGroupId
+          ? `fill:${im.fillGroupId}`
+          : `img:${im.id}`,
       'image',
       im.id,
       getImageBounds(im),
@@ -375,8 +456,12 @@ export function computeAlignedElements(
     return d
       ? {
           ...im,
-          x: Math.max(-im.width + 20, Math.min(page.paper.width - 20, im.x + d.dx)),
-          y: Math.max(-im.height + 20, Math.min(page.paper.height - 20, im.y + d.dy)),
+          x: im.isFill
+            ? im.x + d.dx
+            : Math.max(-im.width + 20, Math.min(page.paper.width - 20, im.x + d.dx)),
+          y: im.isFill
+            ? im.y + d.dy
+            : Math.max(-im.height + 20, Math.min(page.paper.height - 20, im.y + d.dy)),
           updatedAt: now,
         }
       : im;

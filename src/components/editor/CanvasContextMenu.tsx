@@ -94,6 +94,11 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
     menu.targetType === 'image' &&
     Boolean(menu.imageId) &&
     (summary?.totalCount ?? 1) === 1;
+  const singleImageObj =
+    isSingleImage && targetPage
+      ? (targetPage.images ?? []).find((im) => im.id === menu.imageId)
+      : null;
+  const isSinglePhoto = isSingleImage && !singleImageObj?.isFill;
   const allLocked = Boolean(summary?.allLocked);
 
   return (
@@ -228,7 +233,7 @@ export const CanvasContextMenu: React.FC<CanvasContextMenuProps> = ({
         </>
       )}
 
-      {isSingleImage && (
+      {isSinglePhoto && (
         <>
           <div className="my-1 h-px bg-[var(--border-subtle)]" />
           <button

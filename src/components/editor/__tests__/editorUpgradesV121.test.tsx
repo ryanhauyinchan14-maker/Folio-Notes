@@ -245,16 +245,14 @@ describe('v1.2.1 Editor Upgrades: Unified Color, AI Study Handwriting Relocation
       settingsDiv.querySelector('[data-testid="settings-handwriting-offline-fallback"]'),
     ).toBeNull();
 
-    // Locking the notebook displays Vault-Locked · Blocked badge and disables on-demand tidying
+    // Vault Lock is Docs-only: whiteboards have no Lock Now button and reject Vault locking
+    expect(container.querySelector('[data-testid="lock-now-button"]')).toBeNull();
     const wbId = useAppStore.getState().activeNotebook!.id;
     const rk = generateRecoveryKey();
-    await act(async () => {
-      await useAppStore.getState().setupVaultAndMaybeLockNotebook('vault-pass-99', rk, wbId);
-      await useAppStore.getState().unlockNotebookWithPassword(wbId, 'vault-pass-99', 'open');
-    });
-    expect(
-      container.querySelector('[data-testid="ai-handwriting-status-badge"]')?.textContent,
-    ).toBe('Vault Locked · Blocked');
+    await expect(
+      useAppStore.getState().setupVaultAndMaybeLockNotebook('vault-pass-99', rk, wbId),
+    ).rejects.toThrow(/only available for Docs/i);
+    expect(container.querySelector('[data-testid="ai-handwriting-status-badge"]')).not.toBeNull();
 
     await act(async () => {
       settingsRoot.unmount();

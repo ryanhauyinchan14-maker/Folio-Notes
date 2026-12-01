@@ -53,6 +53,8 @@ export const CustomizePaperModal: React.FC<CustomizePaperModalProps> = ({
 }) => {
   const applyPaperToPage = useAppStore((s) => s.applyPaperToPage);
   const savePresetTemplate = useAppStore((s) => s.savePresetTemplate);
+  const scribbleToEraseEnabled = useAppStore((s) => s.scribbleToEraseEnabled);
+  const setScribbleToEraseEnabled = useAppStore((s) => s.setScribbleToEraseEnabled);
 
   const [draft, setDraft] = useState<PaperConfig>(initialPaper);
   const [widthText, setWidthText] = useState(String(initialPaper.width));
@@ -523,6 +525,37 @@ export const CustomizePaperModal: React.FC<CustomizePaperModalProps> = ({
                   Custom
                 </label>
               </div>
+            </div>
+
+            {/* Scribble to Erase Toggle (Whiteboard & Drawing Canvas) */}
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] px-3.5 py-2.5">
+              <div>
+                <div className="text-sm font-bold text-[var(--navy-900)]">
+                  Scribble to Erase
+                </div>
+                <div className="text-xs text-[var(--navy-600)]">
+                  Scribble over strokes, text, or images to erase them (empty scribbles stay as ink)
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                data-testid="customize-scribble-erase-toggle"
+                aria-checked={scribbleToEraseEnabled}
+                aria-label="Toggle scribble to erase"
+                onClick={() => setScribbleToEraseEnabled(!scribbleToEraseEnabled)}
+                className={`folio-press inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors duration-150 ${
+                  scribbleToEraseEnabled
+                    ? 'folio-glass-toggle-on'
+                    : 'bg-[var(--navy-900)]/14 ring-1 ring-inset ring-[var(--border-subtle)]'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none block h-5 w-5 rounded-full bg-white shadow ring-1 ring-[var(--navy-900)]/12 transition-transform duration-150 ${
+                    scribbleToEraseEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
             </div>
 
             {/* Save as Named Preset */}
