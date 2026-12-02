@@ -528,7 +528,11 @@ export const ImageOverlay: React.FC<ImageOverlayProps> = ({
                 e.stopPropagation();
                 return;
               }
-              if (e.shiftKey && canInteractUnselected && !isCropping) {
+              if (
+                e.shiftKey &&
+                (isSelected || canInteractUnselected || activeTool === 'lasso') &&
+                !isCropping
+              ) {
                 e.preventDefault();
                 e.stopPropagation();
                 toggleElementInSelection(page.id, { kind: 'image', id: img.id });

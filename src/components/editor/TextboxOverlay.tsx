@@ -724,7 +724,7 @@ export const TextboxOverlay: React.FC<TextboxOverlayProps> = ({
                 e.stopPropagation();
                 return;
               }
-              if (e.shiftKey && canInteractUnselected) {
+              if (e.shiftKey && (isSelected || canInteractUnselected || activeTool === 'lasso')) {
                 e.preventDefault();
                 e.stopPropagation();
                 toggleElementInSelection(page.id, { kind: 'textbox', id: tb.id });

@@ -292,12 +292,13 @@ export function drawCommittedStroke(
   renderZoom = 1,
 ): void {
   const safeRenderZoom = Number.isFinite(renderZoom) && renderZoom > 0 ? renderZoom : 1;
-  const useLod = safeRenderZoom < 0.35;
+  const skipHeavyEffects = safeRenderZoom < 0.25;
+  const useDeepLod = safeRenderZoom < 0.12;
   const boundsW = Math.max(0, stroke.bounds.maxX - stroke.bounds.minX);
   const boundsH = Math.max(0, stroke.bounds.maxY - stroke.bounds.minY);
   const screenMax = Math.max(boundsW, boundsH) * safeRenderZoom;
 
-  if (useLod && screenMax < 1.2) {
+  if (useDeepLod && screenMax < 0.8) {
     return;
   }
 
@@ -337,9 +338,9 @@ export function drawCommittedStroke(
   ctx.globalAlpha = preset && preset.grainAlpha > 0 ? effectiveAlpha * 0.85 : effectiveAlpha;
   ctx.fillStyle = resolvedColor;
 
-  if (useLod) {
-    if (screenMax < 10) {
-      const minDim = 1.5 / Math.max(0.005, safeRenderZoom);
+  if (useDeepLod) {
+    if (screenMax < 4.5) {
+      const minDim = 1.25 / Math.max(0.005, safeRenderZoom);
       ctx.fillRect(
         stroke.bounds.minX,
         stroke.bounds.minY,
@@ -350,7 +351,7 @@ export function drawCommittedStroke(
       return;
     }
 
-    if (safeRenderZoom < 0.12 && stroke.points.length > 24) {
+    if (stroke.points.length > 24) {
       const pts = stroke.points;
       const stride = Math.max(2, Math.ceil(pts.length / 16));
       ctx.strokeStyle = resolvedColor;
@@ -370,7 +371,7 @@ export function drawCommittedStroke(
     }
   }
 
-  if (!useLod && preset && preset.shadowBlurFactor > 0) {
+  if (!skipHeavyEffects && preset && preset.shadowBlurFactor > 0) {
     ctx.shadowColor = resolvedColor;
     ctx.shadowBlur = Math.max(2, stroke.size * preset.shadowBlurFactor);
   }
@@ -379,7 +380,7 @@ export function drawCommittedStroke(
   ctx.fill(path);
   ctx.restore();
 
-  if (!useLod && preset && preset.grainAlpha > 0) {
+  if (!skipHeavyEffects && preset && preset.grainAlpha > 0) {
     drawGrainAccent(
       ctx,
       stroke.points,

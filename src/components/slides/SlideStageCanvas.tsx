@@ -190,7 +190,7 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
   };
 
   const startMoveElements = (e: React.PointerEvent, anchorEl: SlideElement) => {
-    if (drawMode || anchorEl.locked) return;
+    if (drawMode) return;
     e.stopPropagation();
 
     let workingData = slideData;
@@ -204,13 +204,28 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
     }
 
     const isAlreadySelected = selectedIds.includes(anchorEl.id);
-    const rawSelection = e.shiftKey
-      ? isAlreadySelected
-        ? selectedIds.filter((id) => id !== anchorEl.id)
-        : [...selectedIds, anchorEl.id]
-      : isAlreadySelected
-        ? selectedIds
-        : [anchorEl.id];
+    if (e.shiftKey) {
+      e.preventDefault();
+      if (isAlreadySelected) {
+        const idsToRemove = anchorEl.groupId
+          ? new Set(
+              workingData.elements
+                .filter((el) => el.groupId === anchorEl.groupId)
+                .map((el) => el.id),
+            )
+          : new Set([anchorEl.id]);
+        onSelectIds(selectedIds.filter((id) => !idsToRemove.has(id)));
+      } else {
+        onSelectIds(
+          expandSlideSelectionWithGroups(workingData.elements, [...selectedIds, anchorEl.id]),
+        );
+      }
+      return;
+    }
+
+    if (anchorEl.locked) return;
+
+    const rawSelection = isAlreadySelected ? selectedIds : [anchorEl.id];
     const activeSelection = expandSlideSelectionWithGroups(workingData.elements, rawSelection);
     onSelectIds(activeSelection);
 
@@ -224,9 +239,14 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
         .map((el) => [el.id, { x: el.x, y: el.y }]),
     );
     let latestData = workingData;
+    let hasMoved = false;
 
     dragCleanupRef.current?.();
     const onMove = (ev: PointerEvent) => {
+      if (!hasMoved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 2) {
+        return;
+      }
+      hasMoved = true;
       const rawDx = (ev.clientX - startX) / (zoomFactor * scale);
       const rawDy = (ev.clientY - startY) / (zoomFactor * scale);
 
@@ -249,8 +269,8 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
       setSnapGuides(guides);
 
       latestData = {
-        ...slideData,
-        elements: slideData.elements.map((el) => {
+        ...workingData,
+        elements: workingData.elements.map((el) => {
           const orig = initialMap.get(el.id);
           if (!orig) return el;
           return {
@@ -266,7 +286,9 @@ export const SlideStageCanvas: React.FC<SlideStageCanvasProps> = ({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       setSnapGuides({});
-      onChangeSlideData(latestData, true);
+      if (hasMoved) {
+        onChangeSlideData(latestData, true);
+      }
       dragCleanupRef.current = null;
     };
     dragCleanupRef.current = onUp;

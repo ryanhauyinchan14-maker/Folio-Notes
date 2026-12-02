@@ -12,7 +12,8 @@
     "test": "vitest run",
     "electron:compile": "node scripts/generate-icon.mjs --prepare-electron && tsc -p tsconfig.electron.json",
     "electron:dev": "concurrently -k \"vite --port 5173 --strictPort\" \"wait-on tcp:5173 && npm run electron:compile && electron . --dev\"",
-    "electron:build": "npm run build && npm run electron:compile && electron-builder --win && node scripts/write-local-update-manifest.mjs",
+    "electron:build": "npm run build && npm run electron:compile && electron-builder --win nsis && node scripts/write-local-update-manifest.mjs",
+    "electron:build:all": "npm run build && npm run electron:compile && electron-builder --win nsis portable && node scripts/write-local-update-manifest.mjs",
     "electron:build:mac": "npm run build && npm run electron:compile && electron-builder --mac",
     "electron:build:linux": "npm run build && npm run electron:compile && electron-builder --linux"
   },
@@ -82,7 +83,21 @@
       "dist-electron/**/*",
       "build/icon.png",
       "build/icon.ico",
-      "package.json"
+      "package.json",
+      "!node_modules/pdfjs-dist/**/*",
+      "!node_modules/lucide-react/**/*",
+      "!node_modules/@google/**/*",
+      "!node_modules/katex/**/*",
+      "!node_modules/@tiptap/**/*",
+      "!node_modules/prosemirror-*/**/*",
+      "!node_modules/pdf-lib/**/*",
+      "!node_modules/react/**/*",
+      "!node_modules/react-dom/**/*",
+      "!node_modules/dexie/**/*",
+      "!node_modules/jszip/**/*",
+      "!node_modules/@paper-design/**/*",
+      "!node_modules/perfect-freehand/**/*",
+      "!node_modules/zustand/**/*"
     ],
     "win": {
       "target": [

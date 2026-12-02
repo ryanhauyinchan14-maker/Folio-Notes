@@ -39,6 +39,9 @@ import { classifyAiError } from '../../ai/aiClient';
 import { cleanHandwritingStrokesWithAi } from '../../ai/handwritingAi';
 import { resolveActiveAiConfig } from '../../utils/settings';
 import {
+  blurAiPanelOnOutsidePointerDown,
+  blurExternalActiveElement,
+  canPassThroughUndoFromTarget,
   DEFAULT_KEYBOARD_SHORTCUTS,
   formatShortcutDisplay,
   matchesShortcutEvent,
@@ -823,8 +826,6 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
         return;
       }
 
-      if (isEditableElement(e.target)) return;
-
       const mod = e.ctrlKey || e.metaKey;
       const sc = keyboardShortcuts;
       const canMatchKey = (combo: string): boolean => {
@@ -836,6 +837,20 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
         }
         return true;
       };
+
+      const isUndoOrRedoShortcut =
+        canMatchKey(sc.undo) ||
+        canMatchKey(sc.redo) ||
+        (sc.redo === DEFAULT_KEYBOARD_SHORTCUTS.redo &&
+          !Object.values(sc).includes('Mod+Shift+z') &&
+          matchesShortcutEvent(e, 'Mod+Shift+z'));
+
+      if (
+        isEditableElement(e.target) &&
+        !(isUndoOrRedoShortcut && canPassThroughUndoFromTarget(e.target))
+      ) {
+        return;
+      }
 
       // Progressive Escape: Context Menu -> Studio Popover -> Exit Text Edit -> Exit Image Crop -> Deselect -> Exit Zen -> Back to Home Shelf
       if (e.key === 'Escape') {
@@ -1038,6 +1053,7 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
           return;
         }
         if (canMatchKey(sc.paste)) {
+          if (isInsideAiSidebar(e.target)) return;
           const targetPageId = activePage.id;
           if (pasteFallbackTimerRef.current !== null) {
             window.clearTimeout(pasteFallbackTimerRef.current);
@@ -1270,7 +1286,16 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (isEmbeddedPaneUnfocused() || anyModalOpen || isEditableElement(e.target) || !activePage) return;
+      if (
+        e.defaultPrevented ||
+        isEmbeddedPaneUnfocused() ||
+        anyModalOpen ||
+        isEditableElement(e.target) ||
+        isInsideAiSidebar(e.target) ||
+        !activePage
+      ) {
+        return;
+      }
 
       const items = Array.from(e.clipboardData?.items ?? []);
       const imageBlobs: Blob[] = [];
@@ -1546,6 +1571,7 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
   );
 
   const handleViewportMouseDownCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    blurExternalActiveElement(e.currentTarget);
     if (e.button === 1) {
       e.preventDefault();
     }
@@ -1558,6 +1584,7 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
   };
 
   const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    blurExternalActiveElement(e.currentTarget);
     if (e.pointerType === 'touch') {
       touchPinchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchPinchPointersRef.current.size === 2) {
@@ -1571,9 +1598,6 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
       return;
     }
     if (e.button !== 1) return;
-    if (document.activeElement instanceof HTMLButtonElement) {
-      document.activeElement.blur();
-    }
     e.preventDefault();
     e.stopPropagation();
     startMiddleButtonScrollPan(e.currentTarget, e.pointerId, e.clientX, e.clientY);
@@ -1925,6 +1949,8 @@ export const NotebookEditor: React.FC<NotebookEditorProps> = ({ embeddedSplitSid
       data-desk-backdrop={deskBackdrop}
       data-zen-mode={zenMode ? 'true' : 'false'}
       style={deskStyle}
+      onPointerDownCapture={(e) => blurAiPanelOnOutsidePointerDown(e.target)}
+      onMouseDownCapture={(e) => blurAiPanelOnOutsidePointerDown(e.target)}
       className={`relative flex h-full flex-col overflow-hidden transition-colors duration-200 ${deskClass}`}
     >
       <div className="flex min-h-0 flex-1 overflow-hidden">

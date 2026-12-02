@@ -164,6 +164,92 @@ function stripJsonCodeFences(rawText: string): string {
   return trimmed;
 }
 
+/**
+ * Repairs unescaped LaTeX backslashes (e.g. `\frac`, `\sqrt`, `\times`, `\beta`, `\neq`)
+ * that models occasionally emit unescaped inside JSON string literals while keeping
+ * genuine `\n` / `\r` / `\t` / `\uXXXX` / `\\` escapes intact.
+ */
+function repairLatexInJsonStrings(rawJson: string): string {
+  let out = '';
+  let inString = false;
+  let i = 0;
+
+  while (i < rawJson.length) {
+    const ch = rawJson[i];
+    if (!inString) {
+      out += ch;
+      if (ch === '"') inString = true;
+      i++;
+      continue;
+    }
+
+    if (ch === '"') {
+      out += ch;
+      inString = false;
+      i++;
+      continue;
+    }
+
+    if (ch === '\\') {
+      const next = rawJson[i + 1];
+      if (next === undefined) {
+        out += '\\\\';
+        i++;
+        continue;
+      }
+      if (next === '\\' || next === '"' || next === '/') {
+        out += '\\' + next;
+        i += 2;
+        continue;
+      }
+      if (next === 'u' && /^[0-9a-fA-F]{4}/.test(rawJson.slice(i + 2, i + 6))) {
+        out += rawJson.slice(i, i + 6);
+        i += 6;
+        continue;
+      }
+      const rest = rawJson.slice(i + 1);
+      if (next === 'f' && /^f[A-Za-z]/.test(rest)) {
+        out += '\\\\f';
+        i += 2;
+        continue;
+      }
+      if (next === 'b' && /^b[A-Za-z]/.test(rest)) {
+        out += '\\\\b';
+        i += 2;
+        continue;
+      }
+      if (next === 't' && /^t(?:imes|ext|heta|au|frac|an|o|riangle|herefore)\b/.test(rest)) {
+        out += '\\\\t';
+        i += 2;
+        continue;
+      }
+      if (next === 'r' && /^r(?:ight|ho|angle|ceil|floor)\b/.test(rest)) {
+        out += '\\\\r';
+        i += 2;
+        continue;
+      }
+      if (next === 'n' && /^n(?:eq|abla|otin|eg|u)\b/.test(rest)) {
+        out += '\\\\n';
+        i += 2;
+        continue;
+      }
+      if (next === 'n' || next === 'r' || next === 't' || next === 'b' || next === 'f') {
+        out += '\\' + next;
+        i += 2;
+        continue;
+      }
+      out += '\\\\' + next;
+      i += 2;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
 export interface MathTutorStep {
   title: string;
   hint: string;
@@ -188,7 +274,7 @@ export function parseMathTutorResponse(
     finalAnswer?: unknown;
   };
   try {
-    parsed = JSON.parse(cleaned);
+    parsed = JSON.parse(repairLatexInJsonStrings(cleaned));
   } catch {
     throw new Error('Could not parse Math Tutor JSON response from AI.');
   }
@@ -266,7 +352,7 @@ export function parseStudySetResponse(
   const cleaned = stripJsonCodeFences(rawText);
   let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    parsed = JSON.parse(repairLatexInJsonStrings(cleaned)) as Record<string, unknown>;
   } catch {
     throw new Error(`Could not parse ${kind} JSON response from AI.`);
   }
@@ -643,7 +729,7 @@ export async function askNotesWithAi(params: {
 
   const text = await runMultimodalTextCompletion(params.config, {
     systemPrompt:
-      'You are Folio Notes AI Study Assistant. Be concise, accurate, and directly reference the handwritten notes or PDF slides attached.',
+      'You are Folio Notes AI Study Assistant. Be concise, accurate, and directly reference the handwritten notes or PDF slides attached. Format all math expressions, variables with exponents, and equations in LaTeX using $...$ (inline) or $$...$$ (display); never leave raw caret notation like x^2 outside $...$.',
     userPrompt: `${scopeNote}\n${historyLines}Student request: ${params.prompt}`,
     snapshots: params.snapshots,
     guard: params.guard,
@@ -657,6 +743,7 @@ export async function askDocumentNotesWithAi(params: {
   prompt: string;
   documentText: string;
   selectedText?: string;
+  snapshots?: SnapshotImagePart[];
   history: ChatHistoryTurn[];
   guard?: AiPrivacyGuard;
 }): Promise<{ text: string }> {
@@ -671,15 +758,19 @@ export async function askDocumentNotesWithAi(params: {
   const selBlock = params.selectedText?.trim()
     ? `\n\nSelected excerpt:\n"""\n${params.selectedText.trim().slice(0, 6000)}\n"""`
     : '';
+  const attachedNote =
+    params.snapshots && params.snapshots.length > 0
+      ? `\n\nAttached image context (${params.snapshots.map((s) => s.label).join(', ')}).`
+      : '';
   const docBlock = trimmedDoc
-    ? `Document content:\n"""\n${trimmedDoc}\n"""${selBlock}`
-    : 'Document is currently empty.';
+    ? `Document content:\n"""\n${trimmedDoc}\n"""${selBlock}${attachedNote}`
+    : `Document is currently empty.${attachedNote}`;
 
   const text = await runMultimodalTextCompletion(params.config, {
     systemPrompt:
-      'You are Folio Notes AI Writing & Study Assistant. Help summarize, polish, outline, explain, or expand the user’s rich document cleanly using concise Markdown.',
+      'You are Folio Notes AI Writing & Study Assistant. Help summarize, polish, outline, explain, or expand the user’s rich document cleanly using concise Markdown. Format mathematical expressions and exponents using LaTeX ($...$ or $$...$$) rather than bare caret notation like x^2.',
     userPrompt: `${docBlock}\n\n${historyLines}Request: ${params.prompt}`,
-    snapshots: [],
+    snapshots: params.snapshots ?? [],
     guard: params.guard,
   });
 
@@ -726,6 +817,7 @@ export async function runMathTutorWithAi(params: {
   const rawText = await runMultimodalTextCompletion(params.config, {
     userPrompt:
       `Analyze the math or science problem in these notes. ${modeInstruction}${focusNote}\n\n` +
+      'Wrap all mathematical expressions, equations, fractions, roots, and exponents in LaTeX $...$ (for example, "$x^2 + 8x + c$" or "$(x + d)^2 = x^2 + 2dx + d^2$"), properly escaping backslashes inside JSON strings (e.g. "\\\\frac{b}{2}"). Never leave raw caret notation like x^2 outside $...$.\n' +
       'Respond ONLY with raw JSON of the form {"topic":"...","steps":[{"title":"...","hint":"...","explanation":"..."}],"finalAnswer":"..."}.',
     snapshots: params.snapshots,
     geminiSchema: MATH_TUTOR_SCHEMA,
@@ -792,8 +884,8 @@ export async function generateStudySetWithAi(params: {
   const focus = params.topicHint?.trim() ? ` Focus on: ${params.topicHint.trim()}.` : '';
   const prompt =
     params.kind === 'quiz'
-      ? `Generate ${clampedCount} multiple-choice quiz questions strictly from the attached notes.${focus} Each question must have 4 concise options, 0-based correctIndex (0-3), and a short explanation. Respond ONLY with raw JSON: {"title":"...","questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}]}.`
-      : `Generate ${clampedCount} concise study flashcards from the attached notes.${focus} Put a clear prompt or term on front and a direct explanation or formula on back. Respond ONLY with raw JSON: {"title":"...","cards":[{"front":"...","back":"...","tag":"..."}]}.`;
+      ? `Generate ${clampedCount} multiple-choice quiz questions strictly from the attached notes.${focus} Format mathematical equations and exponents in LaTeX $...$ (escaping backslashes for JSON) rather than bare caret notation like x^2. Each question must have 4 concise options, 0-based correctIndex (0-3), and a short explanation. Respond ONLY with raw JSON: {"title":"...","questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}]}.`
+      : `Generate ${clampedCount} concise study flashcards from the attached notes.${focus} Format mathematical equations and exponents in LaTeX $...$ (escaping backslashes for JSON) rather than bare caret notation like x^2. Put a clear prompt or term on front and a direct explanation or formula on back. Respond ONLY with raw JSON: {"title":"...","cards":[{"front":"...","back":"...","tag":"..."}]}.`;
 
   const rawText = await runMultimodalTextCompletion(params.config, {
     userPrompt: prompt,
@@ -813,7 +905,7 @@ export async function transcribeHandwritingWithAi(params: {
 }): Promise<{ text: string }> {
   const text = await runMultimodalTextCompletion(params.config, {
     userPrompt:
-      'Transcribe the handwriting and any equations/diagrams in these notes into clean, well-structured plain text with line breaks or bullet points. Return ONLY the transcribed content with no preamble.',
+      'Transcribe the handwriting and any equations/diagrams in these notes into clean, well-structured plain text with line breaks or bullet points. Use proper Unicode superscripts and math symbols (e.g. x², x³, √, ±, π, ≤, ≥) instead of raw caret notation like x^2. Return ONLY the transcribed content with no preamble.',
     snapshots: params.snapshots,
     guard: params.guard,
   });

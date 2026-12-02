@@ -18,6 +18,7 @@ import {
 } from '../../canvas/whiteboard';
 import { useAppStore } from '../../store/useAppStore';
 import type { Page } from '../../types/notes';
+import { blurExternalActiveElement } from '../../utils/shortcuts';
 import type { CanvasContextMenuState } from './CanvasContextMenu';
 import { PageCanvas } from './PageCanvas';
 
@@ -313,6 +314,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     }, []);
 
     const handleMouseDownCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+      blurExternalActiveElement(e.currentTarget);
       if (e.button === 1) {
         e.preventDefault();
       }
@@ -325,6 +327,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     };
 
     const handlePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+      blurExternalActiveElement(e.currentTarget);
       if (e.pointerType === 'touch') {
         touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (touchPointersRef.current.size === 2) {
@@ -346,9 +349,6 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
       e.preventDefault();
       e.stopPropagation();
-      if (document.activeElement instanceof HTMLButtonElement) {
-        document.activeElement.blur();
-      }
       startPanSession(e.pointerId, e.clientX, e.clientY);
     };
 

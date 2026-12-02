@@ -65,6 +65,12 @@ import {
 import { createId } from '../../utils/id';
 import { isSupportedImageFile, processUploadedImage } from '../../utils/imageImport';
 import { resolveDeskBackdropProps } from '../../utils/settings';
+import {
+  blurAiPanelOnOutsidePointerDown,
+  blurExternalActiveElement,
+  canPassThroughUndoFromTarget,
+} from '../../utils/shortcuts';
+import { UpdateHeaderButton } from '../common/UpdatePill';
 import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
 import { InsertSketchModal } from '../modals/InsertSketchModal';
 import { SettingsModal } from '../modals/SettingsModal';
@@ -506,9 +512,18 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !isThisPaneFocused()) return;
       if (presentOpen || sizeModalOpen || settingsOpen || sketchModalOpen || flashcardsOpen) return;
-      if (isEditableTarget(e.target)) return;
 
       const mod = e.ctrlKey || e.metaKey;
+      const isUndoOrRedoKey =
+        (mod && !e.altKey && e.key.toLowerCase() === 'z') ||
+        (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'y');
+      if (
+        isEditableTarget(e.target) &&
+        !(isUndoOrRedoKey && canPassThroughUndoFromTarget(e.target))
+      ) {
+        return;
+      }
+
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -857,6 +872,8 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
       data-testid="slides-editor-shell"
       data-folio-font-area="slides"
       style={deskAppearance.style}
+      onPointerDownCapture={(e) => blurAiPanelOnOutsidePointerDown(e.target)}
+      onMouseDownCapture={(e) => blurAiPanelOnOutsidePointerDown(e.target)}
       className={`folio-slides-theme flex h-full flex-col overflow-hidden text-[var(--navy-900)] ${deskAppearance.className}`}
     >
       {/* Top Canva-Style Floating Glass Header */}
@@ -947,6 +964,7 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
               </>
             )}
           </span>
+          {paneRole !== 'split' && <UpdateHeaderButton />}
           <button
             type="button"
             data-testid="slides-split-view-btn"
@@ -1168,7 +1186,11 @@ export const SlidesEditor: React.FC<SlidesEditorProps> = ({ paneRole = 'primary'
           onTriggerBackgroundImage={() => uploadBgInputRef.current?.click()}
         />
 
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          onPointerDownCapture={(e) => blurExternalActiveElement(e.currentTarget)}
+          onMouseDownCapture={(e) => blurExternalActiveElement(e.currentTarget)}
+          className="flex min-w-0 flex-1 flex-col overflow-hidden"
+        >
           <SlideStageCanvas
             slideWidth={slideW}
             slideHeight={slideH}

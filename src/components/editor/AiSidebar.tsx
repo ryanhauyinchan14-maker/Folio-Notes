@@ -38,6 +38,10 @@ import {
   captureMultiPageSnapshots,
   capturePageSnapshot,
   captureViewportSnapshot,
+  extractClipboardImageBlobs,
+  fileToAiImagePart,
+  isAiAttachableImageBlob,
+  MAX_AI_ATTACHED_IMAGES,
   type SnapshotCropRect,
   type SnapshotImagePart,
 } from '../../ai/pageSnapshot';
@@ -96,6 +100,7 @@ interface ChatMessageItem {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  images?: Array<{ label: string; dataUrl: string }>;
   cropRect?: SnapshotCropRect;
 }
 
@@ -317,6 +322,12 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
   const [mode, setMode] = useState<AiSidebarMode>('chat');
   const [scope, setScope] = useState<AiContextScope>('view');
   const [lassoPreview, setLassoPreview] = useState<SnapshotImagePart | null>(null);
+  const [attachedImages, setAttachedImages] = useState<
+    Array<{ id: string; part: SnapshotImagePart }>
+  >([]);
+  const [includePageWithAttachments, setIncludePageWithAttachments] = useState(true);
+  const [isDragOverImage, setIsDragOverImage] = useState(false);
+  const imageFileInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -379,6 +390,8 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
     setGeneratedVisual(null);
     setErrorMsg(null);
     setLassoPreview(null);
+    setAttachedImages([]);
+    setIncludePageWithAttachments(true);
   }, [activeNotebook?.id]);
 
   const resolvePdfBytes = useCallback(
@@ -476,28 +489,78 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
     ],
   );
 
+  const attachImageFiles = useCallback(async (blobs: Blob[]) => {
+    const valid = blobs.filter(isAiAttachableImageBlob);
+    if (valid.length === 0) return;
+
+    try {
+      const converted: Array<{ id: string; part: SnapshotImagePart }> = [];
+      for (let idx = 0; idx < valid.length; idx++) {
+        const part = await fileToAiImagePart(valid[idx], `Attached Image ${idx + 1}`);
+        converted.push({
+          id: `ai-img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${idx}`,
+          part,
+        });
+      }
+      setAttachedImages((prev) => [...prev, ...converted].slice(0, MAX_AI_ATTACHED_IMAGES));
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to attach image.');
+    }
+  }, []);
+
+  const buildEffectiveSnapshots = useCallback(
+    async (
+      requestedScope: AiContextScope,
+      explicitStrokeIds?: string[],
+      overrideAttachedParts?: SnapshotImagePart[],
+    ): Promise<SnapshotImagePart[]> => {
+      const userParts = overrideAttachedParts ?? attachedImages.map((a) => a.part);
+      if (userParts.length > 0 && !includePageWithAttachments && !explicitStrokeIds?.length) {
+        return userParts;
+      }
+      const scopeParts = await captureSnapshotsForScope(requestedScope, explicitStrokeIds);
+      return [...scopeParts, ...userParts];
+    },
+    [attachedImages, captureSnapshotsForScope, includePageWithAttachments],
+  );
+
   const handleAskSubmit = useCallback(
     async (
       promptOverride?: string,
       scopeOverride?: AiContextScope,
       strokeIdsOverride?: string[],
     ) => {
-      const prompt = (promptOverride ?? chatInput).trim();
-      if (!prompt || !activePage) return;
+      const rawPrompt = (promptOverride ?? chatInput).trim();
+      const attachedForTurn = !strokeIdsOverride ? attachedImages : [];
+      if ((!rawPrompt && attachedForTurn.length === 0) || !activePage) return;
 
+      const prompt = rawPrompt || 'Explain the attached image(s).';
+      const sentImages =
+        attachedForTurn.length > 0
+          ? attachedForTurn.map((a) => ({ label: a.part.label, dataUrl: a.part.dataUrl }))
+          : undefined;
       const userMsg: ChatMessageItem = {
         id: `u-${Date.now()}`,
         role: 'user',
         text: prompt,
+        ...(sentImages ? { images: sentImages } : {}),
       };
       if (!promptOverride) setChatInput('');
+      if (attachedForTurn.length > 0) {
+        setAttachedImages([]);
+      }
       setMessages((prev) => [...prev, userMsg]);
       setErrorMsg(null);
       setBusy(true);
 
       try {
         const usedScope = scopeOverride ?? scope;
-        const snapshots = await captureSnapshotsForScope(usedScope, strokeIdsOverride);
+        const snapshots = await buildEffectiveSnapshots(
+          usedScope,
+          strokeIdsOverride,
+          attachedForTurn.map((a) => a.part),
+        );
         const history = messages.map((m) => ({ role: m.role, text: m.text }));
         const { text } = await askNotesWithAi({
           config: aiClientConfig,
@@ -525,7 +588,8 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
       activeAi.label,
       activePage,
       aiClientConfig,
-      captureSnapshotsForScope,
+      attachedImages,
+      buildEffectiveSnapshots,
       chatInput,
       messages,
       privacyGuard,
@@ -546,7 +610,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
       setBusy(true);
 
       try {
-        const snapshots = await captureSnapshotsForScope(
+        const snapshots = await buildEffectiveSnapshots(
           scopeOverride ?? scope,
           strokeIdsOverride,
         );
@@ -570,7 +634,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
       activeAi.label,
       activePage,
       aiClientConfig,
-      captureSnapshotsForScope,
+      buildEffectiveSnapshots,
       mathMode,
       mathNote,
       privacyGuard,
@@ -583,7 +647,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
     setErrorMsg(null);
     setBusy(true);
     try {
-      const snapshots = await captureSnapshotsForScope(scope);
+      const snapshots = await buildEffectiveSnapshots(scope);
       const res = await generateStudySetWithAi({
         config: aiClientConfig,
         kind: studyKind,
@@ -610,7 +674,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
     activeAi.label,
     activePage,
     aiClientConfig,
-    captureSnapshotsForScope,
+    buildEffectiveSnapshots,
     privacyGuard,
     scope,
     studyCount,
@@ -623,7 +687,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
       setErrorMsg(null);
       setBusy(true);
       try {
-        const snapshots = await captureSnapshotsForScope(
+        const snapshots = await buildEffectiveSnapshots(
           scopeOverride ?? scope,
           strokeIdsOverride,
         );
@@ -632,7 +696,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
           snapshots,
           guard: privacyGuard,
         });
-        setTranscribedText(text);
+        setTranscribedText(formatAiMarkdownForTextbox(text));
         setTranscribeCropRect(snapshots[0]?.cropRect);
       } catch (err) {
         setErrorMsg(classifyAiError(err, activeAi.label).message);
@@ -640,7 +704,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
         setBusy(false);
       }
     },
-    [activeAi.label, activePage, aiClientConfig, captureSnapshotsForScope, privacyGuard, scope],
+    [activeAi.label, activePage, aiClientConfig, buildEffectiveSnapshots, privacyGuard, scope],
   );
 
   const handleGenerateVisual = useCallback(async () => {
@@ -649,13 +713,13 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
     setErrorMsg(null);
     setBusy(true);
     try {
-      const snapshots = visualUsePageRef
-        ? await captureSnapshotsForScope(scope)
-        : undefined;
+      const pageParts = visualUsePageRef ? await captureSnapshotsForScope(scope) : [];
+      const userParts = attachedImages.map((a) => a.part);
+      const combined = [...pageParts, ...userParts];
       const res = await generateStudyVisualWithAi({
         config: aiClientConfig,
         prompt,
-        snapshots,
+        snapshots: combined.length > 0 ? combined : undefined,
         guard: privacyGuard,
       });
       setGeneratedVisual(res);
@@ -668,6 +732,7 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
     activeAi.label,
     activePage,
     aiClientConfig,
+    attachedImages,
     captureSnapshotsForScope,
     privacyGuard,
     scope,
@@ -858,8 +923,46 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
     <aside
       data-testid="ai-sidebar"
       aria-label="AI Study Suite"
+      tabIndex={-1}
+      onPaste={(e) => {
+        if (!showAiWorkspace) return;
+        const blobs = extractClipboardImageBlobs(e.clipboardData);
+        if (blobs.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          void attachImageFiles(blobs);
+        }
+      }}
+      onDragOver={(e) => {
+        if (!showAiWorkspace) return;
+        const types = Array.from(e.dataTransfer?.types ?? []);
+        if (types.includes('Files')) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isDragOverImage) setIsDragOverImage(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) {
+          return;
+        }
+        setIsDragOverImage(false);
+      }}
+      onDrop={(e) => {
+        setIsDragOverImage(false);
+        if (!showAiWorkspace) return;
+        const files = Array.from(e.dataTransfer?.files ?? []).filter(isAiAttachableImageBlob);
+        if (files.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          void attachImageFiles(files);
+        }
+      }}
       style={{ width: `${effectiveWidth}px` }}
-      className="relative z-20 flex h-full max-w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--navy-900)] shadow-[var(--shadow-floating)]"
+      className={`relative z-20 flex h-full max-w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--navy-900)] shadow-[var(--shadow-floating)] outline-none ${
+        isDragOverImage ? 'ring-2 ring-inset ring-[#FD6E88]' : ''
+      }`}
     >
       {/* Drag-to-resize Left Edge Handle */}
       <div
@@ -1105,6 +1208,98 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
                 <span className="truncate">{lassoPreview.label}</span>
               </div>
             )}
+
+            {/* Attached Image Bar + Tray */}
+            <input
+              ref={imageFileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/*"
+              multiple
+              data-testid="ai-image-file-input"
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = '';
+                if (files.length > 0) {
+                  void attachImageFiles(files);
+                }
+              }}
+            />
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+              <button
+                type="button"
+                data-testid="ai-attach-image-btn"
+                title="Upload, paste (Ctrl+V), or drop images for AI Study"
+                disabled={attachedImages.length >= MAX_AI_ATTACHED_IMAGES}
+                onClick={() => imageFileInputRef.current?.click()}
+                className="folio-press inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2 py-1 text-[10px] font-semibold text-[var(--navy-900)] hover:border-[#FD6E88] hover:text-[#F95573] disabled:opacity-45"
+              >
+                <ImagePlus className="h-3 w-3 text-[#FD6E88]" />
+                <span>
+                  {attachedImages.length > 0
+                    ? `Add Image (${attachedImages.length}/${MAX_AI_ATTACHED_IMAGES})`
+                    : 'Add Image · Paste or Drop'}
+                </span>
+              </button>
+
+              {attachedImages.length > 0 && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="ai-attach-page-toggle"
+                    title="Toggle whether AI also sees your active page or only attached images"
+                    onClick={() => setIncludePageWithAttachments((v) => !v)}
+                    className={`rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                      includePageWithAttachments
+                        ? 'border-[#072D59]/15 bg-[#DBF2FC]/70 text-[#072D59]'
+                        : 'border-[#FD6E88]/50 bg-[#FCE7EE] text-[#F95573]'
+                    }`}
+                  >
+                    {includePageWithAttachments ? 'With page' : 'Images only'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ai-attach-clear-btn"
+                    onClick={() => setAttachedImages([])}
+                    className="rounded-lg px-1.5 py-0.5 text-[10px] font-semibold text-[var(--navy-600)] hover:bg-[var(--surface-elevated)] hover:text-[#F95573]"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {attachedImages.length > 0 && (
+              <div
+                data-testid="ai-attached-images-tray"
+                className="mt-1.5 flex flex-wrap gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1.5"
+              >
+                {attachedImages.map((item) => (
+                  <div
+                    key={item.id}
+                    data-testid="ai-attached-image-item"
+                    className="group relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-[#072D59]/15 bg-white"
+                  >
+                    <img
+                      src={item.part.dataUrl}
+                      alt={item.part.label}
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      data-testid="ai-attached-image-remove"
+                      aria-label={`Remove ${item.part.label}`}
+                      onClick={() =>
+                        setAttachedImages((prev) => prev.filter((x) => x.id !== item.id))
+                      }
+                      className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#072D59]/80 text-white hover:bg-[#F95573]"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* 5 Mode Tabs */}
@@ -1202,7 +1397,22 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
                       {msg.role === 'assistant' ? (
                         <AiRichText content={msg.text} />
                       ) : (
-                        <div className="whitespace-pre-wrap">{msg.text}</div>
+                        <div className="space-y-1.5">
+                          {msg.images && msg.images.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.images.map((im, imIdx) => (
+                                <img
+                                  key={`${msg.id}-img-${imIdx}`}
+                                  data-testid="ai-chat-user-image"
+                                  src={im.dataUrl}
+                                  alt={im.label}
+                                  className="h-14 w-14 rounded-lg border border-[#072D59]/15 bg-white object-cover"
+                                />
+                              ))}
+                            </div>
+                          )}
+                          <div className="whitespace-pre-wrap">{msg.text}</div>
+                        </div>
                       )}
                       {msg.role === 'assistant' && (
                         <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[#072D59]/10 pt-2">
@@ -1256,6 +1466,17 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
                   className="sticky bottom-0 space-y-2 border-t border-[#072D59]/10 bg-white pt-2.5"
                 >
                   <div className="flex items-end gap-1.5 rounded-2xl border border-[#072D59]/15 bg-[#F4F8FB] p-2 focus-within:border-[#FD6E88] focus-within:bg-white">
+                    <button
+                      type="button"
+                      data-testid="ai-chat-attach-btn"
+                      aria-label="Attach image"
+                      title="Attach image (or Ctrl+V / drag & drop)"
+                      disabled={busy || attachedImages.length >= MAX_AI_ATTACHED_IMAGES}
+                      onClick={() => imageFileInputRef.current?.click()}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#072D59]/12 bg-white text-[#072D59] hover:border-[#FD6E88] hover:text-[#F95573] disabled:opacity-40"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                    </button>
                     <textarea
                       data-testid="ai-chat-input"
                       rows={2}
@@ -1267,13 +1488,13 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({
                           void handleAskSubmit();
                         }
                       }}
-                      placeholder="Ask a question about these notes…"
+                      placeholder="Ask a question or paste/drop an image…"
                       className="max-h-28 flex-1 resize-none bg-transparent px-1.5 py-1 text-xs text-[#072D59] placeholder:text-[#072D59]/45 outline-none"
                     />
                     <button
                       type="submit"
                       data-testid="ai-chat-send-btn"
-                      disabled={busy || !chatInput.trim()}
+                      disabled={busy || (!chatInput.trim() && attachedImages.length === 0)}
                       aria-label="Send message to Gemini"
                       className="folio-btn-crimson flex h-8 w-8 shrink-0 items-center justify-center rounded-xl disabled:opacity-40"
                     >

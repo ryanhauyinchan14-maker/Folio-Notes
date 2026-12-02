@@ -15,13 +15,17 @@ export interface SnapshotCropRect {
 
 export interface SnapshotImagePart {
   label: string;
-  mimeType: 'image/png';
+  mimeType: string;
   base64: string;
   dataUrl: string;
   width: number;
   height: number;
   cropRect?: SnapshotCropRect;
 }
+
+export const MAX_AI_ATTACHED_IMAGES = 6;
+const MAX_AI_ATTACHED_IMAGE_EDGE = 2048;
+const SUPPORTED_AI_IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|svg)$/i;
 
 export interface SnapshotCaptureOptions {
   scale?: number;
@@ -34,6 +38,110 @@ export interface SnapshotCaptureOptions {
 export function stripPngDataUrlPrefix(dataUrl: string): string {
   const idx = dataUrl.indexOf(',');
   return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+}
+
+export function isAiAttachableImageBlob(blob: Blob): boolean {
+  if (blob.type && blob.type.toLowerCase().startsWith('image/')) return true;
+  if (typeof File !== 'undefined' && blob instanceof File) {
+    return SUPPORTED_AI_IMAGE_EXT.test(blob.name);
+  }
+  return false;
+}
+
+export function extractClipboardImageBlobs(clipboardData: DataTransfer | null | undefined): Blob[] {
+  if (!clipboardData) return [];
+  const blobs: Blob[] = [];
+  for (const item of Array.from(clipboardData.items ?? [])) {
+    if (item.kind === 'file' && item.type.toLowerCase().startsWith('image/')) {
+      const f = item.getAsFile();
+      if (f) blobs.push(f);
+    }
+  }
+  if (blobs.length === 0) {
+    for (const f of Array.from(clipboardData.files ?? [])) {
+      if (isAiAttachableImageBlob(f)) blobs.push(f);
+    }
+  }
+  return blobs;
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function probeImageDimensions(src: string): Promise<{ img: HTMLImageElement; width: number; height: number } | null> {
+  if (typeof Image === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        img,
+        width: Math.max(1, img.naturalWidth || img.width || 1),
+        height: Math.max(1, img.naturalHeight || img.height || 1),
+      });
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+/**
+ * Converts a user-uploaded, pasted, or dropped image Blob/File into a multimodal
+ * `SnapshotImagePart` ready for any AI provider, downscaling very large images above 2048px.
+ */
+export async function fileToAiImagePart(
+  file: Blob,
+  fallbackLabel = 'Attached Image',
+): Promise<SnapshotImagePart> {
+  const rawDataUrl = await readBlobAsDataUrl(file);
+  const probed = await probeImageDimensions(rawDataUrl);
+
+  let width = probed?.width ?? 1;
+  let height = probed?.height ?? 1;
+  let finalDataUrl = rawDataUrl;
+
+  const maxEdge = Math.max(width, height);
+  if (probed && maxEdge > MAX_AI_ATTACHED_IMAGE_EDGE && typeof document !== 'undefined') {
+    const scale = MAX_AI_ATTACHED_IMAGE_EDGE / maxEdge;
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(probed.img, 0, 0, targetW, targetH);
+      const isJpeg = /^image\/jpe?g$/i.test(file.type);
+      const outMime = isJpeg ? 'image/jpeg' : file.type === 'image/webp' ? 'image/webp' : 'image/png';
+      const encoded = canvas.toDataURL(outMime, isJpeg || outMime === 'image/webp' ? 0.92 : undefined);
+      if (encoded && encoded.startsWith('data:image/')) {
+        finalDataUrl = encoded;
+        width = targetW;
+        height = targetH;
+      }
+    }
+  }
+
+  const mimeMatch = /^data:(image\/[a-zA-Z0-9.+-]+);/i.exec(finalDataUrl);
+  const mimeType = mimeMatch?.[1] || file.type || 'image/png';
+  const fileName = typeof File !== 'undefined' && file instanceof File ? file.name.trim() : '';
+  const label = fileName ? `Attached Image (${fileName})` : fallbackLabel;
+
+  return {
+    label,
+    mimeType,
+    base64: stripPngDataUrlPrefix(finalDataUrl),
+    dataUrl: finalDataUrl,
+    width,
+    height,
+  };
 }
 
 /**

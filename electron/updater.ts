@@ -10,16 +10,19 @@ import {
   evaluateLocalManifestUpdate,
   formatFriendlyUpdaterError,
   getSilentNsisUpdateArgs,
+  isLocalWatchTriggerFilename,
   isQuietGitHubNoReleaseError,
   parseBuildMeta,
   parseLocalUpdateManifest,
+  shouldTreatGithubErrorAsQuietWithLocalSource,
 } from './updaterCore';
 
 const LOCAL_MANIFEST_FILENAME = 'folio-local-update.json';
 const LOCAL_SOURCE_CONFIG_FILENAME = 'local-update-source.json';
-const LOCAL_WATCH_DEBOUNCE_MS = 1500;
-const LOCAL_POLL_INTERVAL_MS = 20_000;
-const FOCUS_CHECK_DEBOUNCE_MS = 5_000;
+const LOCAL_WATCH_DEBOUNCE_MS = 500;
+const LOCAL_POLL_INTERVAL_MS = 5_000;
+const LOCAL_RETRY_DELAY_MS = 2_500;
+const FOCUS_CHECK_DEBOUNCE_MS = 2_000;
 const STARTUP_CHECK_DELAY_MS = 4_000;
 const GITHUB_POLL_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
@@ -140,13 +143,29 @@ export function initHybridUpdater({
     localWatchEnabled: localSourceConfig.enabled,
   };
 
+  type LocalCheckOutcome = 'ready' | 'up-to-date' | 'invalid' | 'unconfigured';
+
+  interface VerifiedLocalCacheEntry {
+    installerPath: string;
+    size: number;
+    mtimeMs: number;
+    buildId: string;
+    version: string;
+    sha512: string;
+  }
+
   let readyLocalInstallerPath: string | null = null;
+  let verifiedLocalCache: VerifiedLocalCacheEntry | null = null;
   let localWatcher: fs.FSWatcher | null = null;
+  let watchedReleaseDir: string | null = null;
   let localWatchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let localRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let localPollTimer: ReturnType<typeof setInterval> | null = null;
   let startupTimer: ReturnType<typeof setTimeout> | null = null;
   let githubPollTimer: ReturnType<typeof setInterval> | null = null;
   let lastFocusCheckAt = 0;
+  let lastLocalHealthy = false;
+  let localCheckInFlight: Promise<LocalCheckOutcome> | null = null;
   let checkInFlight: Promise<AppUpdateStatus> | null = null;
   let githubCheckMode: 'background' | 'interactive' = 'background';
   let githubHooksWired = false;
@@ -164,8 +183,32 @@ export function initHybridUpdater({
     broadcastStatus();
   };
 
+  const clearLocalRetryTimer = () => {
+    if (localRetryTimer) {
+      clearTimeout(localRetryTimer);
+      localRetryTimer = null;
+    }
+  };
+
+  const closeFsWatcher = () => {
+    if (localWatchDebounceTimer) {
+      clearTimeout(localWatchDebounceTimer);
+      localWatchDebounceTimer = null;
+    }
+    if (localWatcher) {
+      try {
+        localWatcher.close();
+      } catch {
+        // Ignore watcher shutdown error
+      }
+      localWatcher = null;
+    }
+    watchedReleaseDir = null;
+  };
+
   const verifyLocalBuildReady = async (
     releaseDir: string,
+    options?: { bypassCache?: boolean },
   ): Promise<{
     state: 'ready' | 'up-to-date' | 'invalid';
     version?: string;
@@ -197,20 +240,50 @@ export function initHybridUpdater({
     try {
       const stat = await fs.promises.stat(candidateInstaller);
       if (!stat.isFile() || stat.size !== parsedManifest.size) {
+        verifiedLocalCache = null;
         return {
           state: 'invalid',
           reason: `Local installer size mismatch for ${parsedManifest.installerFile}.`,
         };
       }
 
+      if (
+        !options?.bypassCache &&
+        verifiedLocalCache &&
+        verifiedLocalCache.installerPath === candidateInstaller &&
+        verifiedLocalCache.size === stat.size &&
+        verifiedLocalCache.mtimeMs === stat.mtimeMs &&
+        verifiedLocalCache.buildId === parsedManifest.buildId &&
+        verifiedLocalCache.version === parsedManifest.version &&
+        verifiedLocalCache.sha512 === parsedManifest.sha512
+      ) {
+        return {
+          state: 'ready',
+          version: parsedManifest.version,
+          buildId: parsedManifest.buildId,
+          installerPath: candidateInstaller,
+        };
+      }
+
       const actualSha = await hashFileSha512Base64(candidateInstaller);
       if (actualSha !== parsedManifest.sha512) {
+        verifiedLocalCache = null;
         return {
           state: 'invalid',
           reason: `Local installer SHA-512 mismatch for ${parsedManifest.installerFile}.`,
         };
       }
+
+      verifiedLocalCache = {
+        installerPath: candidateInstaller,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        buildId: parsedManifest.buildId,
+        version: parsedManifest.version,
+        sha512: parsedManifest.sha512,
+      };
     } catch {
+      verifiedLocalCache = null;
       return {
         state: 'invalid',
         reason: `Local installer ${parsedManifest.installerFile} is missing or unreadable.`,
@@ -225,65 +298,98 @@ export function initHybridUpdater({
     };
   };
 
-  const checkLocalUpdate = async (interactive: boolean): Promise<boolean> => {
+  let attachFsWatcherRef: ((releaseDir: string) => void) | null = null;
+  let scheduleLocalRetryRef: (() => void) | null = null;
+
+  const performLocalUpdateCheck = async (interactive: boolean): Promise<LocalCheckOutcome> => {
     localSourceConfig = loadLocalSourceConfig();
     const { enabled, releaseDir } = localSourceConfig;
 
-    setStatus({
-      localReleaseDir: releaseDir,
-      localWatchEnabled: enabled,
-    });
+    if (status.localReleaseDir !== releaseDir || status.localWatchEnabled !== enabled) {
+      setStatus({
+        localReleaseDir: releaseDir,
+        localWatchEnabled: enabled,
+      });
+    }
 
     if (!enabled || !releaseDir || !fs.existsSync(releaseDir)) {
+      closeFsWatcher();
+      clearLocalRetryTimer();
+      verifiedLocalCache = null;
+      lastLocalHealthy = false;
+      readyLocalInstallerPath = null;
       if (status.source === 'local') {
-        readyLocalInstallerPath = null;
         setStatus({
           phase: 'idle',
           source: 'none',
           availableVersion: null,
           availableBuildId: null,
           downloadProgress: null,
+          error: null,
           message: `Folio Notes v${buildMeta.version}`,
         });
       }
-      return false;
+      return 'unconfigured';
     }
 
+    attachFsWatcherRef?.(releaseDir);
+
     const result = await verifyLocalBuildReady(releaseDir);
-    if (disposed) return false;
+    if (disposed) return 'up-to-date';
 
     const checkedAt = new Date().toISOString();
     if (result.state === 'ready' && result.installerPath && result.version && result.buildId) {
+      clearLocalRetryTimer();
+      lastLocalHealthy = true;
       readyLocalInstallerPath = result.installerPath;
-      setStatus({
-        phase: 'ready',
-        source: 'local',
-        availableVersion: result.version,
-        availableBuildId: result.buildId,
-        downloadProgress: 100,
-        message: `Local build v${result.version} ready · Restart to update`,
-        error: null,
-        lastCheckedAt: checkedAt,
-      });
-      return true;
+      const alreadyAdvertisingThisBuild =
+        status.phase === 'ready' &&
+        status.source === 'local' &&
+        status.availableVersion === result.version &&
+        status.availableBuildId === result.buildId;
+      if (interactive || !alreadyAdvertisingThisBuild) {
+        setStatus({
+          phase: 'ready',
+          source: 'local',
+          availableVersion: result.version,
+          availableBuildId: result.buildId,
+          downloadProgress: 100,
+          message: `Local build v${result.version} ready · Restart to update`,
+          error: null,
+          lastCheckedAt: checkedAt,
+        });
+      } else if (status.lastCheckedAt === null) {
+        setStatus({ lastCheckedAt: checkedAt });
+      }
+      return 'ready';
     }
 
     readyLocalInstallerPath = null;
-    if (result.state === 'invalid' && interactive) {
-      setStatus({
-        phase: 'error',
-        source: 'local',
-        availableVersion: null,
-        availableBuildId: null,
-        downloadProgress: null,
-        message: result.reason ?? 'Local build check failed.',
-        error: result.reason ?? 'Local build check failed.',
-        lastCheckedAt: checkedAt,
-      });
-      return false;
+    if (result.state === 'invalid') {
+      verifiedLocalCache = null;
+      lastLocalHealthy = false;
+      if (interactive) {
+        clearLocalRetryTimer();
+        setStatus({
+          phase: 'error',
+          source: 'local',
+          availableVersion: null,
+          availableBuildId: null,
+          downloadProgress: null,
+          message: result.reason ?? 'Local build check failed.',
+          error: result.reason ?? 'Local build check failed.',
+          lastCheckedAt: checkedAt,
+        });
+      } else {
+        scheduleLocalRetryRef?.();
+      }
+      return 'invalid';
     }
 
-    if (status.source === 'local' && status.phase === 'ready') {
+    clearLocalRetryTimer();
+    verifiedLocalCache = null;
+    lastLocalHealthy = true;
+    if ((status.source === 'local' && status.phase === 'ready') || interactive) {
       setStatus({
         phase: 'up-to-date',
         source: 'none',
@@ -294,11 +400,71 @@ export function initHybridUpdater({
         error: null,
         lastCheckedAt: checkedAt,
       });
-    } else {
+    } else if (status.lastCheckedAt === null) {
       setStatus({ lastCheckedAt: checkedAt });
     }
-    return false;
+    return 'up-to-date';
   };
+
+  const checkLocalUpdate = async (interactive: boolean): Promise<LocalCheckOutcome> => {
+    if (localCheckInFlight) {
+      if (!interactive) return localCheckInFlight;
+      await localCheckInFlight;
+    }
+    const run = performLocalUpdateCheck(interactive).finally(() => {
+      if (localCheckInFlight === run) {
+        localCheckInFlight = null;
+      }
+    });
+    localCheckInFlight = run;
+    return run;
+  };
+
+  scheduleLocalRetryRef = () => {
+    if (disposed || isSmokeCheck || localRetryTimer) return;
+    localRetryTimer = setTimeout(() => {
+      localRetryTimer = null;
+      void checkLocalUpdate(false);
+    }, LOCAL_RETRY_DELAY_MS);
+    if (typeof localRetryTimer.unref === 'function') {
+      localRetryTimer.unref();
+    }
+  };
+
+  const triggerDebouncedLocalCheck = () => {
+    if (localWatchDebounceTimer) {
+      clearTimeout(localWatchDebounceTimer);
+    }
+    localWatchDebounceTimer = setTimeout(() => {
+      localWatchDebounceTimer = null;
+      void checkLocalUpdate(false);
+    }, LOCAL_WATCH_DEBOUNCE_MS);
+  };
+
+  const attachFsWatcher = (releaseDir: string) => {
+    if (disposed || isSmokeCheck) return;
+    const resolvedDir = path.resolve(releaseDir);
+    if (localWatcher && watchedReleaseDir === resolvedDir) return;
+
+    closeFsWatcher();
+    if (!fs.existsSync(resolvedDir)) return;
+
+    try {
+      localWatcher = fs.watch(resolvedDir, { persistent: false }, (_event, file) => {
+        if (isLocalWatchTriggerFilename(file, LOCAL_MANIFEST_FILENAME)) {
+          triggerDebouncedLocalCheck();
+        }
+      });
+      watchedReleaseDir = resolvedDir;
+      localWatcher.on('error', () => {
+        // Close broken handle so next 5s poll cleanly reattaches
+        closeFsWatcher();
+      });
+    } catch {
+      closeFsWatcher();
+    }
+  };
+  attachFsWatcherRef = attachFsWatcher;
 
   const ensureGithubAutoUpdater = () => {
     if (githubHooksWired || isSmokeCheck || !isPackaged || isPortable) return;
@@ -375,6 +541,20 @@ export function initHybridUpdater({
       if (status.source === 'local' && status.phase === 'ready') return;
       const rawMessage = err?.message ? String(err.message) : 'Unknown updater error';
       const checkedAt = new Date().toISOString();
+      if (shouldTreatGithubErrorAsQuietWithLocalSource(rawMessage, lastLocalHealthy)) {
+        setStatus({
+          phase: 'up-to-date',
+          source: 'none',
+          availableVersion: null,
+          availableBuildId: null,
+          downloadProgress: null,
+          message: `Folio Notes v${buildMeta.version} is up to date (Local Build Folder active).`,
+          error: null,
+          lastCheckedAt: checkedAt,
+        });
+        return;
+      }
+
       if (githubCheckMode === 'background' && isQuietGitHubNoReleaseError(rawMessage)) {
         setStatus({
           phase: 'idle',
@@ -412,13 +592,13 @@ export function initHybridUpdater({
         });
       }
 
-      const foundLocal = await checkLocalUpdate(interactive);
-      if (foundLocal || disposed) {
+      const localOutcome = await checkLocalUpdate(interactive);
+      if (localOutcome === 'ready' || disposed) {
         return status;
       }
 
       // Preserve interactive local validation error if one occurred
-      if (interactive && status.phase === 'error' && status.source === 'local') {
+      if (interactive && localOutcome === 'invalid') {
         return status;
       }
 
@@ -432,13 +612,25 @@ export function initHybridUpdater({
           if (status.source === 'local' && status.phase === 'ready') {
             return status;
           }
-          if (!interactive && isQuietGitHubNoReleaseError(rawMessage)) {
+          const checkedAt = new Date().toISOString();
+          if (shouldTreatGithubErrorAsQuietWithLocalSource(rawMessage, lastLocalHealthy)) {
+            setStatus({
+              phase: 'up-to-date',
+              source: 'none',
+              availableVersion: null,
+              availableBuildId: null,
+              downloadProgress: null,
+              message: `Folio Notes v${buildMeta.version} is up to date (Local Build Folder active).`,
+              error: null,
+              lastCheckedAt: checkedAt,
+            });
+          } else if (!interactive && isQuietGitHubNoReleaseError(rawMessage)) {
             setStatus({
               phase: 'idle',
               source: 'none',
               message: `Folio Notes v${buildMeta.version} is up to date.`,
               error: null,
-              lastCheckedAt: new Date().toISOString(),
+              lastCheckedAt: checkedAt,
             });
           } else {
             const friendly = formatFriendlyUpdaterError(rawMessage);
@@ -447,7 +639,7 @@ export function initHybridUpdater({
               source: 'github',
               message: friendly,
               error: friendly,
-              lastCheckedAt: new Date().toISOString(),
+              lastCheckedAt: checkedAt,
             });
           }
         }
@@ -477,51 +669,20 @@ export function initHybridUpdater({
   };
 
   const stopLocalWatch = () => {
-    if (localWatchDebounceTimer) {
-      clearTimeout(localWatchDebounceTimer);
-      localWatchDebounceTimer = null;
-    }
+    clearLocalRetryTimer();
+    closeFsWatcher();
     if (localPollTimer) {
       clearInterval(localPollTimer);
       localPollTimer = null;
-    }
-    if (localWatcher) {
-      try {
-        localWatcher.close();
-      } catch {
-        // Ignore watcher shutdown error
-      }
-      localWatcher = null;
     }
   };
 
   const startLocalWatch = () => {
     stopLocalWatch();
     if (disposed || isSmokeCheck) return;
-    if (!localSourceConfig.enabled || !localSourceConfig.releaseDir) return;
-    if (!fs.existsSync(localSourceConfig.releaseDir)) return;
 
-    const triggerDebouncedLocalCheck = () => {
-      if (localWatchDebounceTimer) {
-        clearTimeout(localWatchDebounceTimer);
-      }
-      localWatchDebounceTimer = setTimeout(() => {
-        localWatchDebounceTimer = null;
-        void checkLocalUpdate(false);
-      }, LOCAL_WATCH_DEBOUNCE_MS);
-    };
-
-    try {
-      localWatcher = fs.watch(localSourceConfig.releaseDir, { persistent: false }, (_event, file) => {
-        if (!file || file === LOCAL_MANIFEST_FILENAME || /\.exe$/i.test(file)) {
-          triggerDebouncedLocalCheck();
-        }
-      });
-      localWatcher.on('error', () => {
-        // Fall back quietly to gentle interval polling if OS watch fails
-      });
-    } catch {
-      // Ignore fs.watch unsupported errors; polling handles it
+    if (localSourceConfig.enabled && localSourceConfig.releaseDir) {
+      attachFsWatcher(localSourceConfig.releaseDir);
     }
 
     localPollTimer = setInterval(() => {
@@ -543,7 +704,8 @@ export function initHybridUpdater({
         return { ok: false, error: 'Local installer path is no longer available.' };
       }
 
-      const verified = await verifyLocalBuildReady(releaseDir);
+      verifiedLocalCache = null;
+      const verified = await verifyLocalBuildReady(releaseDir, { bypassCache: true });
       if (verified.state !== 'ready' || !verified.installerPath) {
         readyLocalInstallerPath = null;
         const reason = verified.reason ?? 'Local update package could not be verified.';
@@ -603,7 +765,12 @@ export function initHybridUpdater({
   };
 
   // Register IPC bridge handlers
-  ipcMain.handle('updater:get-status', () => status);
+  ipcMain.handle('updater:get-status', async () => {
+    if (!isSmokeCheck && !disposed && status.lastCheckedAt === null) {
+      await checkLocalUpdate(false);
+    }
+    return status;
+  });
 
   ipcMain.handle('updater:check-now', async () => runCheck(true));
 
@@ -625,6 +792,7 @@ export function initHybridUpdater({
         enabled: nextEnabled,
         releaseDir: nextDir,
       });
+      verifiedLocalCache = null;
       setStatus({
         localReleaseDir: nextDir,
         localWatchEnabled: nextEnabled,
@@ -655,6 +823,7 @@ export function initHybridUpdater({
       enabled: true,
       releaseDir: pickedDir,
     });
+    verifiedLocalCache = null;
     setStatus({
       localReleaseDir: pickedDir,
       localWatchEnabled: true,
@@ -666,16 +835,17 @@ export function initHybridUpdater({
 
   if (!isSmokeCheck) {
     startLocalWatch();
-
-    startupTimer = setTimeout(() => {
-      startupTimer = null;
-      void runCheck(false);
-    }, STARTUP_CHECK_DELAY_MS);
-    if (typeof startupTimer.unref === 'function') {
-      startupTimer.unref();
-    }
+    void checkLocalUpdate(false);
 
     if (isPackaged && !isPortable) {
+      startupTimer = setTimeout(() => {
+        startupTimer = null;
+        void runCheck(false);
+      }, STARTUP_CHECK_DELAY_MS);
+      if (typeof startupTimer.unref === 'function') {
+        startupTimer.unref();
+      }
+
       githubPollTimer = setInterval(() => {
         void runCheck(false);
       }, GITHUB_POLL_INTERVAL_MS);
@@ -689,6 +859,7 @@ export function initHybridUpdater({
       const now = Date.now();
       if (now - lastFocusCheckAt < FOCUS_CHECK_DEBOUNCE_MS) return;
       lastFocusCheckAt = now;
+      localSourceConfig = loadLocalSourceConfig();
       if (localSourceConfig.enabled && localSourceConfig.releaseDir) {
         void checkLocalUpdate(false);
       }

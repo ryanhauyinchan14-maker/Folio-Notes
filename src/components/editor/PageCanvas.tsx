@@ -2119,12 +2119,13 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
             : [ev];
         const samples = coalesced.length > 0 ? coalesced : [ev];
         const pts = lassoPointsRef.current;
+        const minStep = Math.max(1.5, Math.min(3, 3 / Math.max(0.25, effectiveZoom)));
         let lastPt: { x: number; y: number } | null = null;
         for (const sample of samples) {
           const pt = toPagePoint(sample.clientX, sample.clientY);
           lastPt = pt;
           const prev = pts[pts.length - 1];
-          if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 3) {
+          if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= minStep) {
             pts.push(pt);
           }
         }
@@ -2169,7 +2170,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
           fallbackTimer = window.setTimeout(removeSuppressor, 250);
         }
 
-        if (commit && polygon.length >= 3) {
+        if (commit && polygon.length >= 2) {
           const st = useAppStore.getState();
           const freshPage =
             st.pages.find((p) => p.id === page.id) ??
@@ -2200,6 +2201,12 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
 
       const onWindowUp = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return;
+        const pt = toPagePoint(ev.clientX, ev.clientY);
+        const pts = lassoPointsRef.current;
+        const prev = pts[pts.length - 1];
+        if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1) {
+          pts.push(pt);
+        }
         finishSession(true);
       };
 
@@ -2225,6 +2232,7 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
     [
       clearActiveCanvas,
       clearSelection,
+      effectiveZoom,
       onFocusPage,
       onRecordCursorPoint,
       page,
@@ -2388,14 +2396,55 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       return;
     }
 
-    // In Lasso, clicking an existing textbox selects it cleanly
+    // In Lasso, clicking an existing textbox selects it cleanly (or Shift+Click toggles any element)
     if (activeTool === 'lasso' && e.button === 0 && !spacePressed) {
-      const hit = hitTestTextbox(x, y, page.textboxes ?? []);
-      if (hit) {
-        e.preventDefault();
-        e.stopPropagation();
-        selectTextbox(hit.id);
-        return;
+      if (e.shiftKey) {
+        const hitTb = hitTestTextbox(x, y, page.textboxes ?? []);
+        if (hitTb) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleElementInSelection(page.id, { kind: 'textbox', id: hitTb.id });
+          return;
+        }
+        const hitStroke = hitTestStroke(x, y, page.strokes, strokeHitTolerance);
+        if (hitStroke) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleElementInSelection(page.id, { kind: 'stroke', id: hitStroke.id });
+          return;
+        }
+        const hitFill = hitTestFillImage(x, y, visibleFillImages, 4);
+        if (hitFill) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleElementInSelection(page.id, { kind: 'image', id: hitFill.id });
+          return;
+        }
+        const nonFillPad = Math.max(4, 6 / Math.max(0.05, effectiveZoom));
+        const hitPhoto = [...(page.images ?? [])]
+          .filter((im) => !im.isFill)
+          .sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0))
+          .find(
+            (im) =>
+              x >= im.x - nonFillPad &&
+              x <= im.x + im.width + nonFillPad &&
+              y >= im.y - nonFillPad &&
+              y <= im.y + im.height + nonFillPad,
+          );
+        if (hitPhoto) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleElementInSelection(page.id, { kind: 'image', id: hitPhoto.id });
+          return;
+        }
+      } else {
+        const hit = hitTestTextbox(x, y, page.textboxes ?? []);
+        if (hit) {
+          e.preventDefault();
+          e.stopPropagation();
+          selectTextbox(hit.id);
+          return;
+        }
       }
     }
 
@@ -2845,11 +2894,12 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       }
       scheduleActiveRender();
     } else if (activeTool === 'lasso') {
+      const minStep = Math.max(1.5, Math.min(3, 3 / Math.max(0.25, effectiveZoom)));
       for (const sample of events) {
         const { x, y } = toPagePoint(sample.clientX, sample.clientY);
         const pts = lassoPointsRef.current;
         const last = pts[pts.length - 1];
-        if (!last || Math.hypot(x - last.x, y - last.y) >= 3) {
+        if (!last || Math.hypot(x - last.x, y - last.y) >= minStep) {
           pts.push({ x, y });
         }
       }
@@ -3169,9 +3219,15 @@ const PageCanvasInner: React.FC<PageCanvasProps> = ({
       renderActiveFrame();
       return;
     } else if (activeTool === 'lasso') {
-      const polygon = lassoPointsRef.current;
+      const endPt = toPagePoint(e.clientX, e.clientY);
+      const pts = lassoPointsRef.current;
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(endPt.x - last.x, endPt.y - last.y) >= 1) {
+        pts.push(endPt);
+      }
+      const polygon = pts;
       lassoPointsRef.current = [];
-      if (polygon.length >= 3) {
+      if (polygon.length >= 2) {
         const selectedStrokeIds = getStrokesInLasso(polygon, page.strokes);
         const selectedImageIds = getImagesInLasso(polygon, page.images ?? []);
         const selectedTextboxIds = getTextboxesInLasso(polygon, page.textboxes ?? []);

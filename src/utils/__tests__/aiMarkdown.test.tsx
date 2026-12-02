@@ -181,4 +181,54 @@ const cost = "$x^2$";
     expect(formatted).toContain('π');
     expect(formatted).toContain('∈ [0.25, 0.75]');
   });
+
+  it('renders bare caret exponents cleanly as raised superscripts and Unicode superscripts without leaking ^', () => {
+    const prompt1 =
+      "Locate section 'Lesson 6.2' and find question 3 part a, which asks for the value of c needed to make x^2 + 8x + c a perfect-square trinomial.";
+    const prompt2 =
+      'For a quadratic expression of the form x^2 + bx + c to be a perfect square, it must be expandable in the form (x + d)^2 = x^2 + 2dx + d^2.';
+
+    const el = renderRich(`${prompt1}\n\n${prompt2}`);
+    const sups = Array.from(el.querySelectorAll('[data-testid="ai-math-sup"]')).map(
+      (n) => n.textContent,
+    );
+    expect(sups).toEqual(['2', '2', '2', '2', '2']);
+    expect(el.textContent).not.toContain('^');
+    // Trailing period after d^2 stays outside <sup>
+    expect(el.textContent).toContain('+ d2.');
+
+    // Format for Canvas2D textboxes & Notes AI insert
+    expect(formatAiMarkdownForTextbox(prompt2)).toBe(
+      'For a quadratic expression of the form x² + bx + c to be a perfect square, it must be expandable in the form (x + d)² = x² + 2dx + d².',
+    );
+
+    // Complex & negative exponents
+    const complexRaw = 'Check x^(n-1), x^{2n+1}, 10^-3, f^-1(x), x^2y, cm^2, and e^-x.';
+    act(() => {
+      root?.unmount();
+    });
+    container?.remove();
+    const complexEl = renderRich(complexRaw);
+    const complexSups = Array.from(complexEl.querySelectorAll('[data-testid="ai-math-sup"]')).map(
+      (n) => n.textContent,
+    );
+    expect(complexSups).toEqual(['n-1', '2n+1', '-3', '-1', '2', '2', '-x']);
+    expect(complexEl.textContent).not.toContain('^');
+
+    expect(formatAiMarkdownForTextbox(complexRaw)).toBe(
+      'Check xⁿ⁻¹, x²ⁿ⁺¹, 10⁻³, f⁻¹(x), x²y, cm², and e⁻ˣ.',
+    );
+  });
+
+  it('keeps code spans, escaped carets, XOR spacing, and emoticons untouched', () => {
+    const raw =
+      'Code `x^2 + y^2`, escaped 2\\^3, bitwise a ^ b, smile ^_^, and start ^C.\n\n```js\nconst sq = x^2;\n```';
+    const el = renderRich(raw);
+    expect(el.querySelectorAll('[data-testid="ai-math-sup"]')).toHaveLength(0);
+    expect(el.querySelector('code')?.textContent).toBe('x^2 + y^2');
+    expect(el.textContent).toContain('escaped 2^3');
+    expect(el.textContent).toContain('bitwise a ^ b');
+    expect(el.textContent).toContain('smile ^_^');
+    expect(el.textContent).toContain('const sq = x^2;');
+  });
 });

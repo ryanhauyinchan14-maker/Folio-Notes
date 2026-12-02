@@ -79,6 +79,16 @@ function renderInlineNodes(
           />
         );
       }
+      case 'sup':
+        return (
+          <sup
+            key={key}
+            data-testid="ai-math-sup"
+            className="ml-[0.5px] align-super text-[0.74em] leading-none"
+          >
+            {renderInlineNodes(node.children, key, forceInlineDisplay)}
+          </sup>
+        );
       case 'strong':
         return (
           <strong key={key} className="font-bold text-[#072D59]">

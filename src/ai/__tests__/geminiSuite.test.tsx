@@ -8,6 +8,7 @@ import { DEFAULT_PAPER_CONFIG } from '../../constants/papers';
 import { useAppStore } from '../../store/useAppStore';
 import type { Page } from '../../types/notes';
 import { AiSidebar } from '../../components/editor/AiSidebar';
+import { askDocumentNotesWithAi } from '../aiClient';
 import {
   askNotesWithGemini,
   classifyGeminiError,
@@ -283,6 +284,26 @@ describe('Gemini AI Study Suite (Offline Mocked @google/genai)', () => {
     expect(solveParsed.finalAnswer).toBe('x = 4');
     expect(formatMathSolutionForTextbox(solveParsed)).toContain('Answer: x = 4');
 
+    // Unescaped single-backslash LaTeX commands emitted inside JSON strings should repair cleanly
+    // while keeping genuine \n line breaks intact.
+    const unescapedLatexJson = `{
+      "topic": "Quadratic Formula & \\theta",
+      "steps": [
+        {
+          "title": "Compute \\frac{b}{2}",
+          "hint": "Evaluate $\\sqrt{b^2 - 4ac}$ and note $a \\neq 0$.\\nThen multiply by $2 \\times \\beta$."
+        }
+      ],
+      "finalAnswer": "$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$"
+    }`.replace(/\\\\/g, '\\');
+    const repairedMath = parseMathTutorResponse(unescapedLatexJson, 'solve');
+    expect(repairedMath.topic).toContain('\\theta');
+    expect(repairedMath.steps[0].title).toContain('\\frac{b}{2}');
+    expect(repairedMath.steps[0].hint).toContain('\\sqrt{b^2 - 4ac}');
+    expect(repairedMath.steps[0].hint).toContain('\\neq');
+    expect(repairedMath.steps[0].hint).toContain('\nThen multiply by $2 \\times \\beta$.');
+    expect(repairedMath.finalAnswer).toContain('\\pm');
+
     const quizParsed = parseStudySetResponse(
       JSON.stringify({
         title: 'Optics Check',
@@ -475,6 +496,11 @@ describe('Gemini AI Study Suite (Offline Mocked @google/genai)', () => {
 
     expect(container.querySelectorAll('[data-testid="math-step-card"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="math-final-answer"]')).toBeNull();
+    // Math Tutor topic & step cards render raised <sup> exponents cleanly without raw ^
+    expect(container.querySelectorAll('[data-testid="ai-math-sup"]').length).toBeGreaterThanOrEqual(2);
+    expect(
+      container.querySelector('[data-testid="math-step-card"]')?.textContent ?? '',
+    ).not.toContain('^');
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="math-next-hint-btn"]')!.click();
@@ -823,5 +849,211 @@ describe('Gemini AI Study Suite (Offline Mocked @google/genai)', () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  it('attaches images via file upload, paste, and drag-and-drop across AI Study Suite & Docs AI', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    const origImage = globalThis.Image;
+
+    globalThis.Image = class MockImage {
+      naturalWidth = 320;
+      naturalHeight = 200;
+      width = 320;
+      height = 200;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_val: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    } as unknown as typeof Image;
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+      return {
+        fillStyle: '#FFFFFF',
+        strokeStyle: '#000000',
+        lineWidth: 1,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save: vi.fn(),
+        restore: vi.fn(),
+        scale: vi.fn(),
+        translate: vi.fn(),
+        clearRect: vi.fn(),
+        fillRect: vi.fn(),
+        beginPath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        quadraticCurveTo: vi.fn(),
+        closePath: vi.fn(),
+        fill: vi.fn(),
+        stroke: vi.fn(),
+        arc: vi.fn(),
+        drawImage: vi.fn(),
+        measureText: vi.fn((t: string) => ({ width: t.length * 8 })),
+        fillText: vi.fn(),
+      } as unknown as CanvasRenderingContext2D;
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+      'data:image/png;base64,UEFHRQ==',
+    );
+
+    const page: Page = {
+      id: 'pg-img-attach',
+      notebookId: 'nb-img-attach',
+      paper: { ...DEFAULT_PAPER_CONFIG },
+      strokes: [],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    try {
+      await act(async () => {
+        await useAppStore.getState().initApp();
+        useAppStore.getState().setGeminiApiKey('AIzaImageAttachKey');
+        useAppStore.getState().setBlockAiOnVaultLocked(false);
+        root.render(
+          <AiSidebar
+            open={true}
+            activePage={page}
+            activePageIndex={0}
+            pages={[page]}
+            pendingLassoAction={null}
+            onConsumePendingLassoAction={() => {}}
+            onInsertTextbox={() => {}}
+            onInsertImageDataUrl={async () => {}}
+            onOpenSettings={() => {}}
+            onClose={() => {}}
+          />,
+        );
+      });
+
+      const sidebar = container.querySelector<HTMLElement>('[data-testid="ai-sidebar"]')!;
+      const fileInput = container.querySelector<HTMLInputElement>(
+        '[data-testid="ai-image-file-input"]',
+      )!;
+      expect(fileInput).not.toBeNull();
+
+      // 1. Upload an image via file input -> appears in tray -> Ask sends page + uploaded image
+      const uploadedFile = new File([new Uint8Array([137, 80, 78, 71])], 'diagram.png', {
+        type: 'image/png',
+      });
+      await act(async () => {
+        Object.defineProperty(fileInput, 'files', { value: [uploadedFile], configurable: true });
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      expect(container.querySelectorAll('[data-testid="ai-attached-image-item"]')).toHaveLength(1);
+      expect(
+        container.querySelector<HTMLButtonElement>('[data-testid="ai-chat-send-btn"]')?.disabled,
+      ).toBe(false);
+
+      generateContentMock.mockResolvedValueOnce({ text: 'Diagram shows a cell membrane.' });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="ai-chat-send-btn"]')?.click();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      // Sent user bubble displays thumbnail and tray clears after send
+      expect(container.querySelectorAll('[data-testid="ai-chat-user-image"]')).toHaveLength(1);
+      expect(container.querySelector('[data-testid="ai-attached-images-tray"]')).toBeNull();
+      const firstCallParts = generateContentMock.mock.calls[0]?.[0]?.contents?.[0]?.parts as Array<{
+        inlineData?: { mimeType: string; data: string };
+      }>;
+      expect(firstCallParts.filter((p) => Boolean(p.inlineData))).toHaveLength(2);
+
+      // 2. Paste an image directly into AiSidebar -> toggle "Images only" -> run Math Tutor
+      const pastedFile = new File([new Uint8Array([1, 2, 3])], 'equation.jpg', {
+        type: 'image/jpeg',
+      });
+      await act(async () => {
+        const pasteEv = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteEv, 'clipboardData', {
+          value: {
+            items: [{ kind: 'file', type: 'image/jpeg', getAsFile: () => pastedFile }],
+            files: [pastedFile],
+          },
+        });
+        sidebar.dispatchEvent(pasteEv);
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(container.querySelectorAll('[data-testid="ai-attached-image-item"]')).toHaveLength(1);
+
+      const pageToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="ai-attach-page-toggle"]',
+      )!;
+      expect(pageToggle.textContent).toBe('With page');
+      await act(async () => {
+        pageToggle.click();
+      });
+      expect(pageToggle.textContent).toBe('Images only');
+
+      generateContentMock.mockResolvedValueOnce({
+        text: JSON.stringify({
+          topic: 'Attached Equation',
+          steps: [{ title: 'Read Problem', hint: 'Square both sides.' }],
+        }),
+      });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="ai-mode-math"]')?.click();
+      });
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="math-run-btn"]')?.click();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      const tutorCallParts = generateContentMock.mock.calls[1]?.[0]?.contents?.[0]?.parts as Array<{
+        inlineData?: { mimeType: string; data: string };
+      }>;
+      const tutorImgs = tutorCallParts.filter((p) => Boolean(p.inlineData));
+      expect(tutorImgs).toHaveLength(1);
+      expect(tutorImgs[0].inlineData?.mimeType).toBe('image/jpeg');
+
+      // Remove attached image via × button
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="ai-attached-image-remove"]')
+          ?.click();
+      });
+      expect(container.querySelector('[data-testid="ai-attached-images-tray"]')).toBeNull();
+
+      // 3. Drag-and-drop image file onto AiSidebar
+      const droppedFile = new File([new Uint8Array([4, 5, 6])], 'graph.webp', {
+        type: 'image/webp',
+      });
+      await act(async () => {
+        const dropEv = new Event('drop', { bubbles: true, cancelable: true });
+        Object.defineProperty(dropEv, 'dataTransfer', {
+          value: { files: [droppedFile], types: ['Files'] },
+        });
+        sidebar.dispatchEvent(dropEv);
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(container.querySelectorAll('[data-testid="ai-attached-image-item"]')).toHaveLength(1);
+
+      // 4. Docs AI assistant sends attached snapshots when present
+      generateContentMock.mockResolvedValueOnce({ text: 'Summary of image in doc.' });
+      const docRes = await askDocumentNotesWithAi({
+        config: { provider: 'gemini', apiKey: 'AIzaDocTest', model: 'gemini-2.5-flash' },
+        prompt: 'What is in this figure?',
+        documentText: 'Physics Lab Notes',
+        snapshots: [SAMPLE_SNAPSHOT],
+        history: [],
+      });
+      expect(docRes.text).toBe('Summary of image in doc.');
+      const docCallParts = generateContentMock.mock.calls[2]?.[0]?.contents?.[0]?.parts as Array<{
+        inlineData?: { mimeType: string; data: string };
+      }>;
+      expect(docCallParts.some((p) => p.inlineData?.data === SAMPLE_SNAPSHOT.base64)).toBe(true);
+    } finally {
+      await act(async () => {
+        useAppStore.getState().clearStoredGeminiApiKey();
+        root.unmount();
+      });
+      container.remove();
+      globalThis.Image = origImage;
+    }
   });
 });

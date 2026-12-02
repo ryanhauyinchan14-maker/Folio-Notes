@@ -721,3 +721,83 @@ export function isGlobalShortcutSafeInInputs(rawCombo: string): boolean {
   if (parsed.mod || parsed.alt) return true;
   return /^F([1-9]|1[0-2])$/.test(parsed.key);
 }
+
+const AI_PANEL_SELECTOR = '[data-testid="ai-sidebar"], [data-testid="notes-ai-panel"]';
+
+function asElement(target: EventTarget | Node | null): Element | null {
+  if (!target || typeof Node === 'undefined') return null;
+  if (target instanceof Element) return target;
+  if (target instanceof Node) return target.parentElement;
+  return null;
+}
+
+/**
+ * Blurs any focused DOM element (and clears any non-collapsed text selection)
+ * outside `container` (e.g., inside the AI Study sidebar) when the user interacts
+ * with the page/whiteboard/slide viewport, since drawing pointer handlers call
+ * `preventDefault()` and suppress native blur.
+ */
+export function blurExternalActiveElement(container: HTMLElement | null): void {
+  if (typeof document === 'undefined') return;
+  const activeEl = document.activeElement;
+  if (
+    activeEl instanceof HTMLElement &&
+    activeEl !== document.body &&
+    (!container || !container.contains(activeEl))
+  ) {
+    activeEl.blur();
+  }
+  const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+  if (sel && !sel.isCollapsed) {
+    const anchorEl = asElement(sel.anchorNode);
+    if (anchorEl && (!container || !container.contains(anchorEl))) {
+      sel.removeAllRanges();
+    }
+  }
+}
+
+/**
+ * When pointer interaction begins anywhere outside the AI Study panel
+ * (Drawing Board, Infinite Whiteboard, tool docks, sliders, slides stage, etc.),
+ * immediately blur any focused input/textarea inside the AI panel and clear
+ * any lingering AI text selection without disturbing in-page textboxes.
+ */
+export function blurAiPanelOnOutsidePointerDown(eventTarget: EventTarget | null): void {
+  if (typeof document === 'undefined') return;
+  const targetEl = asElement(eventTarget);
+  if (targetEl?.closest(AI_PANEL_SELECTOR)) return;
+
+  const activeEl = document.activeElement;
+  if (activeEl instanceof HTMLElement && activeEl.closest(AI_PANEL_SELECTOR)) {
+    activeEl.blur();
+  }
+
+  const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+  if (sel && !sel.isCollapsed) {
+    const anchorEl = asElement(sel.anchorNode);
+    if (anchorEl?.closest(AI_PANEL_SELECTOR)) {
+      sel.removeAllRanges();
+    }
+  }
+}
+
+/**
+ * Allows page Undo/Redo shortcuts when focus is on a non-typing `<select>`
+ * or an empty input/textarea inside an AI Study panel (outside modal dialogs),
+ * while preserving native Ctrl+Z whenever editing non-empty text.
+ */
+export function canPassThroughUndoFromTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.closest('[role="dialog"]')) return false;
+  const tag = target.tagName.toLowerCase();
+  if (tag === 'select') return true;
+  const insideAiPanel = Boolean(target.closest(AI_PANEL_SELECTOR));
+  if (
+    insideAiPanel &&
+    (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) &&
+    target.value === ''
+  ) {
+    return true;
+  }
+  return false;
+}

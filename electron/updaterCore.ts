@@ -211,6 +211,19 @@ export function getSilentNsisUpdateArgs(): string[] {
   return ['--updated', '/S', '--force-run'];
 }
 
+export function isLocalWatchTriggerFilename(
+  filename: string | null | undefined,
+  manifestFilename: string,
+): boolean {
+  if (!filename) return true;
+  const normalized = filename.trim();
+  if (!normalized) return true;
+  const lower = normalized.toLowerCase();
+  if (lower.startsWith(manifestFilename.toLowerCase())) return true;
+  if (/\.exe$/i.test(normalized)) return true;
+  return false;
+}
+
 export function isQuietGitHubNoReleaseError(message: string): boolean {
   const lower = message.toLowerCase();
   return (
@@ -224,6 +237,13 @@ export function isQuietGitHubNoReleaseError(message: string): boolean {
     lower.includes('release not found') ||
     (lower.includes('404') && lower.includes('github'))
   );
+}
+
+export function shouldTreatGithubErrorAsQuietWithLocalSource(
+  rawMessage: string,
+  hasHealthyLocalSource: boolean,
+): boolean {
+  return hasHealthyLocalSource && isQuietGitHubNoReleaseError(rawMessage);
 }
 
 export function formatFriendlyUpdaterError(errMessage: string): string {

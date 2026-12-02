@@ -300,57 +300,37 @@ export function isPointInPolygon(
   return inside;
 }
 
-/**
- * Returns IDs of all strokes captured by the lasso polygon.
- * Selects a stroke when at least 40% of its sample points fall inside the polygon,
- * OR if the lasso polygon is intersecting/covering the majority of a compact stroke.
- */
-export function getStrokesInLasso(
-  polygon: ReadonlyArray<{ x: number; y: number }>,
-  strokes: Stroke[],
-): string[] {
-  if (polygon.length < 3) return [];
+interface PolygonEdge {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
 
-  let polyMinX = Infinity;
-  let polyMinY = Infinity;
-  let polyMaxX = -Infinity;
-  let polyMaxY = -Infinity;
-  for (const p of polygon) {
-    if (p.x < polyMinX) polyMinX = p.x;
-    if (p.y < polyMinY) polyMinY = p.y;
-    if (p.x > polyMaxX) polyMaxX = p.x;
-    if (p.y > polyMaxY) polyMaxY = p.y;
+function getPolygonEdges(polygon: ReadonlyArray<{ x: number; y: number }>): PolygonEdge[] {
+  const n = polygon.length;
+  if (n < 2) return [];
+  const edgeCount = n >= 3 ? n : n - 1;
+  const edges: PolygonEdge[] = [];
+  for (let i = 0; i < edgeCount; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % n];
+    edges.push({
+      ax: a.x,
+      ay: a.y,
+      bx: b.x,
+      by: b.y,
+      minX: Math.min(a.x, b.x),
+      minY: Math.min(a.y, b.y),
+      maxX: Math.max(a.x, b.x),
+      maxY: Math.max(a.y, b.y),
+    });
   }
-  const polyBounds: BoundingBox = {
-    minX: polyMinX,
-    minY: polyMinY,
-    maxX: polyMaxX,
-    maxY: polyMaxY,
-  };
-
-  const selectedIds: string[] = [];
-
-  for (const stroke of strokes) {
-    if (!boundsOverlap(polyBounds, stroke.bounds)) continue;
-    const pts = stroke.shape ? sampleShapePoints(stroke.shape) : stroke.points;
-    if (pts.length === 0) continue;
-
-    let insideCount = 0;
-    const step = pts.length > 80 ? Math.ceil(pts.length / 80) : 1;
-    let sampledCount = 0;
-    for (let i = 0; i < pts.length; i += step) {
-      sampledCount++;
-      if (isPointInPolygon(pts[i].x, pts[i].y, polygon)) {
-        insideCount++;
-      }
-    }
-
-    if (sampledCount > 0 && insideCount / sampledCount >= 0.4) {
-      selectedIds.push(stroke.id);
-    }
-  }
-
-  return selectedIds;
+  return edges;
 }
 
 function getPolygonBounds(polygon: ReadonlyArray<{ x: number; y: number }>): BoundingBox {
@@ -367,38 +347,144 @@ function getPolygonBounds(polygon: ReadonlyArray<{ x: number; y: number }>): Bou
   return { minX, minY, maxX, maxY };
 }
 
+/**
+ * Returns IDs of all strokes captured by the lasso polygon.
+ * Selects a stroke if ANY sliver of it falls inside or intersects the lasso path/closing edge.
+ */
+export function getStrokesInLasso(
+  polygon: ReadonlyArray<{ x: number; y: number }>,
+  strokes: Stroke[],
+): string[] {
+  if (polygon.length < 2 || strokes.length === 0) return [];
+
+  const polyBounds = getPolygonBounds(polygon);
+  const edges = getPolygonEdges(polygon);
+  const isClosedPoly = polygon.length >= 3;
+  const selectedIds: string[] = [];
+
+  for (const stroke of strokes) {
+    const halfW = Math.max(0.5, stroke.size * 0.5);
+    const paddedStrokeBounds: BoundingBox = {
+      minX: stroke.bounds.minX - halfW,
+      minY: stroke.bounds.minY - halfW,
+      maxX: stroke.bounds.maxX + halfW,
+      maxY: stroke.bounds.maxY + halfW,
+    };
+    if (!boundsOverlap(polyBounds, paddedStrokeBounds)) continue;
+
+    const pts = stroke.shape ? sampleShapePoints(stroke.shape) : stroke.points;
+    if (pts.length === 0) continue;
+
+    let hit = false;
+
+    if (isClosedPoly) {
+      for (let i = 0; i < pts.length; i++) {
+        if (isPointInPolygon(pts[i].x, pts[i].y, polygon)) {
+          hit = true;
+          break;
+        }
+      }
+    }
+
+    if (!hit) {
+      if (pts.length === 1) {
+        const pt = pts[0];
+        for (const e of edges) {
+          if (
+            pt.x + halfW < e.minX ||
+            pt.x - halfW > e.maxX ||
+            pt.y + halfW < e.minY ||
+            pt.y - halfW > e.maxY
+          ) {
+            continue;
+          }
+          if (pointToSegmentDistance(pt.x, pt.y, e.ax, e.ay, e.bx, e.by) <= halfW) {
+            hit = true;
+            break;
+          }
+        }
+      } else {
+        for (let i = 0; i < pts.length - 1 && !hit; i++) {
+          const p1 = pts[i];
+          const p2 = pts[i + 1];
+          const segMinX = Math.min(p1.x, p2.x) - halfW;
+          const segMinY = Math.min(p1.y, p2.y) - halfW;
+          const segMaxX = Math.max(p1.x, p2.x) + halfW;
+          const segMaxY = Math.max(p1.y, p2.y) + halfW;
+          if (
+            segMaxX < polyBounds.minX ||
+            segMinX > polyBounds.maxX ||
+            segMaxY < polyBounds.minY ||
+            segMinY > polyBounds.maxY
+          ) {
+            continue;
+          }
+          for (const e of edges) {
+            if (segMaxX < e.minX || segMinX > e.maxX || segMaxY < e.minY || segMinY > e.maxY) {
+              continue;
+            }
+            if (
+              segmentToSegmentDistance(p1.x, p1.y, p2.x, p2.y, e.ax, e.ay, e.bx, e.by) <= halfW
+            ) {
+              hit = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (hit) {
+      selectedIds.push(stroke.id);
+    }
+  }
+
+  return selectedIds;
+}
+
 function isRectCapturedByLasso(
   polygon: ReadonlyArray<{ x: number; y: number }>,
   polyBounds: BoundingBox,
+  edges: ReadonlyArray<PolygonEdge>,
   rect: BoundingBox,
 ): boolean {
   if (!boundsOverlap(polyBounds, rect)) return false;
 
-  const w = Math.max(1, rect.maxX - rect.minX);
-  const h = Math.max(1, rect.maxY - rect.minY);
-  const cx = rect.minX + w / 2;
-  const cy = rect.minY + h / 2;
-  if (isPointInPolygon(cx, cy, polygon)) return true;
-
-  // Check 3x3 sample grid inside rectangle
-  let insideSamples = 0;
-  for (const fx of [0.2, 0.5, 0.8]) {
-    for (const fy of [0.2, 0.5, 0.8]) {
-      if (isPointInPolygon(rect.minX + w * fx, rect.minY + h * fy, polygon)) {
-        insideSamples++;
-        if (insideSamples >= 2) return true;
-      }
-    }
-  }
-
-  // Also allow grabbing a large image/textbox if user draws a lasso inside its bounds
-  let polyPointsInsideRect = 0;
+  // Any lasso vertex inside the rectangle
   for (const pt of polygon) {
     if (pt.x >= rect.minX && pt.x <= rect.maxX && pt.y >= rect.minY && pt.y <= rect.maxY) {
-      polyPointsInsideRect++;
+      return true;
     }
   }
-  return polygon.length > 0 && polyPointsInsideRect / polygon.length >= 0.25;
+
+  // Any corner of the rectangle inside the closed lasso polygon
+  if (polygon.length >= 3) {
+    if (
+      isPointInPolygon(rect.minX, rect.minY, polygon) ||
+      isPointInPolygon(rect.maxX, rect.minY, polygon) ||
+      isPointInPolygon(rect.maxX, rect.maxY, polygon) ||
+      isPointInPolygon(rect.minX, rect.maxY, polygon)
+    ) {
+      return true;
+    }
+  }
+
+  // Any edge of the lasso intersecting any of the 4 rectangle edges (catches tiny sliver grazes & slice-throughs)
+  for (const e of edges) {
+    if (e.maxX < rect.minX || e.minX > rect.maxX || e.maxY < rect.minY || e.minY > rect.maxY) {
+      continue;
+    }
+    if (
+      segmentsIntersect(e.ax, e.ay, e.bx, e.by, rect.minX, rect.minY, rect.maxX, rect.minY) ||
+      segmentsIntersect(e.ax, e.ay, e.bx, e.by, rect.maxX, rect.minY, rect.maxX, rect.maxY) ||
+      segmentsIntersect(e.ax, e.ay, e.bx, e.by, rect.maxX, rect.maxY, rect.minX, rect.maxY) ||
+      segmentsIntersect(e.ax, e.ay, e.bx, e.by, rect.minX, rect.maxY, rect.minX, rect.minY)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -408,10 +494,11 @@ export function getImagesInLasso(
   polygon: ReadonlyArray<{ x: number; y: number }>,
   images: PageImage[],
 ): string[] {
-  if (polygon.length < 3 || images.length === 0) return [];
+  if (polygon.length < 2 || images.length === 0) return [];
   const polyBounds = getPolygonBounds(polygon);
+  const edges = getPolygonEdges(polygon);
   return images
-    .filter((img) => isRectCapturedByLasso(polygon, polyBounds, getImageBounds(img)))
+    .filter((img) => isRectCapturedByLasso(polygon, polyBounds, edges, getImageBounds(img)))
     .map((img) => img.id);
 }
 
@@ -422,12 +509,13 @@ export function getTextboxesInLasso(
   polygon: ReadonlyArray<{ x: number; y: number }>,
   textboxes: Textbox[],
 ): string[] {
-  if (polygon.length < 3 || textboxes.length === 0) return [];
+  if (polygon.length < 2 || textboxes.length === 0) return [];
   const polyBounds = getPolygonBounds(polygon);
+  const edges = getPolygonEdges(polygon);
   return textboxes
     .filter((tb) => {
       const layout = measureTextboxLayout(tb);
-      return isRectCapturedByLasso(polygon, polyBounds, {
+      return isRectCapturedByLasso(polygon, polyBounds, edges, {
         minX: tb.x,
         minY: tb.y,
         maxX: tb.x + layout.width,

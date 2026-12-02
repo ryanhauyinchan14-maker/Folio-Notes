@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
+import { isPointOnFillImage } from '../../canvas/fillImageUtils';
 import { hitTestStroke } from '../../canvas/geometry';
 import {
   getSelectionSummary,
@@ -40,7 +41,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
   page,
   zoom,
   spacePressed = false,
-  isWhiteboard = false,
+  isWhiteboard: _isWhiteboard = false,
   clientToWorld,
   liveDragOffset = null,
   liveScaleBounds = null,
@@ -128,7 +129,7 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
     clientX: number,
     clientY: number,
   ): { x: number; y: number } | null => {
-    if (isWhiteboard && clientToWorld) {
+    if (clientToWorld) {
       return clientToWorld(clientX, clientY);
     }
     const surface = el.closest<HTMLElement>('[data-page-id]');
@@ -156,40 +157,59 @@ export const UnifiedSelectionOverlay: React.FC<UnifiedSelectionOverlayProps> = (
       const tbSet = new Set(selection.textboxIds);
       const imgSet = new Set(selection.imageIds);
       const strokeSet = new Set(selection.strokeIds);
+      const safeZoom = Math.max(0.05, zoom);
+      const strokeTol = Math.max(8, 12 / safeZoom);
+      const boxPad = Math.max(4, 6 / safeZoom);
+      const allImages = page.images ?? [];
+      const allTextboxes = page.textboxes ?? [];
 
-      const hitTb = hitTestTextbox(
-        pt.x,
-        pt.y,
-        (page.textboxes ?? []).filter((t) => tbSet.has(t.id)),
-      );
-      if (hitTb) {
-        toggleElementInSelection(page.id, { kind: 'textbox', id: hitTb.id });
-        return;
-      }
+      const findHitInSets = (includeSelected: boolean): boolean => {
+        const tbCandidates = allTextboxes.filter((t) => tbSet.has(t.id) === includeSelected);
+        const hitTb = hitTestTextbox(pt.x, pt.y, tbCandidates, boxPad);
+        if (hitTb) {
+          toggleElementInSelection(page.id, { kind: 'textbox', id: hitTb.id });
+          return true;
+        }
 
-      const hitImg = [...(page.images ?? [])]
-        .filter((im) => imgSet.has(im.id))
-        .sort((a, b) => b.zIndex - a.zIndex)
-        .find(
-          (im) =>
-            pt.x >= im.x - 4 &&
-            pt.x <= im.x + im.width + 4 &&
-            pt.y >= im.y - 4 &&
-            pt.y <= im.y + im.height + 4,
+        const strokeCandidates = page.strokes.filter((s) => strokeSet.has(s.id) === includeSelected);
+        const hitSt = hitTestStroke(pt.x, pt.y, strokeCandidates, strokeTol);
+        if (hitSt) {
+          toggleElementInSelection(page.id, { kind: 'stroke', id: hitSt.id });
+          return true;
+        }
+
+        const fillCandidates = allImages
+          .filter((im) => im.isFill && imgSet.has(im.id) === includeSelected)
+          .sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0));
+        const hitFill = fillCandidates.find((im) =>
+          isPointOnFillImage(pt.x, pt.y, im, Math.max(2, boxPad * 0.5)),
         );
-      if (hitImg) {
-        toggleElementInSelection(page.id, { kind: 'image', id: hitImg.id });
-        return;
-      }
+        if (hitFill) {
+          toggleElementInSelection(page.id, { kind: 'image', id: hitFill.id });
+          return true;
+        }
 
-      const hitSt = hitTestStroke(
-        pt.x,
-        pt.y,
-        page.strokes.filter((s) => strokeSet.has(s.id)),
-        10,
-      );
-      if (hitSt) {
-        toggleElementInSelection(page.id, { kind: 'stroke', id: hitSt.id });
+        const photoCandidates = allImages
+          .filter((im) => !im.isFill && imgSet.has(im.id) === includeSelected)
+          .sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0));
+        const hitPhoto = photoCandidates.find(
+          (im) =>
+            pt.x >= im.x - boxPad &&
+            pt.x <= im.x + im.width + boxPad &&
+            pt.y >= im.y - boxPad &&
+            pt.y <= im.y + im.height + boxPad,
+        );
+        if (hitPhoto) {
+          toggleElementInSelection(page.id, { kind: 'image', id: hitPhoto.id });
+          return true;
+        }
+
+        return false;
+      };
+
+      // First try already-selected elements in topmost paint order, then unselected elements inside the box
+      if (!findHitInSets(true)) {
+        findHitInSets(false);
       }
       return;
     }

@@ -8,13 +8,16 @@ import {
   evaluateLocalManifestUpdate,
   formatFriendlyUpdaterError,
   getSilentNsisUpdateArgs,
+  isLocalWatchTriggerFilename,
   isQuietGitHubNoReleaseError,
   isSafeInstallerFilename,
   parseBuildMeta,
   parseLocalUpdateManifest,
+  shouldTreatGithubErrorAsQuietWithLocalSource,
 } from '../../../electron/updaterCore';
 import { UpdateHeaderButton, UpdateToastCard } from '../../components/common/UpdatePill';
 import { SettingsModal } from '../../components/modals/SettingsModal';
+import { HomeShelf } from '../../components/shelf/HomeShelf';
 import { useUpdaterStore } from '../../store/useUpdaterStore';
 import type { AppUpdateStatus, FolioUpdaterBridge } from '../../vite-env.d';
 
@@ -186,6 +189,40 @@ describe('Hybrid Auto-Updater Core Logic', () => {
     expect(formatFriendlyUpdaterError('Cannot find latest.yml (404)')).toContain('GitHub Release');
     expect(formatFriendlyUpdaterError('net::ERR_INTERNET_DISCONNECTED')).toContain('internet');
     expect(formatFriendlyUpdaterError('sha512 checksum mismatch')).toContain('integrity');
+  });
+
+  it('matches local watch trigger filenames including atomic .tmp manifest writes', () => {
+    expect(isLocalWatchTriggerFilename('folio-local-update.json', 'folio-local-update.json')).toBe(true);
+    expect(
+      isLocalWatchTriggerFilename(
+        'folio-local-update.json.12345.1700000000000.tmp',
+        'folio-local-update.json',
+      ),
+    ).toBe(true);
+    expect(
+      isLocalWatchTriggerFilename('Folio-Notes-Setup-2.6.1.exe', 'folio-local-update.json'),
+    ).toBe(true);
+    expect(isLocalWatchTriggerFilename(null, 'folio-local-update.json')).toBe(true);
+    expect(isLocalWatchTriggerFilename(undefined, 'folio-local-update.json')).toBe(true);
+    expect(isLocalWatchTriggerFilename('builder-debug.yml', 'folio-local-update.json')).toBe(false);
+    expect(
+      isLocalWatchTriggerFilename('Folio-Notes-Setup-2.6.1.exe.blockmap', 'folio-local-update.json'),
+    ).toBe(false);
+  });
+
+  it('treats GitHub missing-release 404s quietly only when local update source is healthy', () => {
+    expect(
+      shouldTreatGithubErrorAsQuietWithLocalSource('HttpError: 404 Cannot find latest.yml', true),
+    ).toBe(true);
+    expect(
+      shouldTreatGithubErrorAsQuietWithLocalSource('No published versions on GitHub', true),
+    ).toBe(true);
+    expect(
+      shouldTreatGithubErrorAsQuietWithLocalSource('HttpError: 404 Cannot find latest.yml', false),
+    ).toBe(false);
+    expect(
+      shouldTreatGithubErrorAsQuietWithLocalSource('net::ERR_INTERNET_DISCONNECTED', true),
+    ).toBe(false);
   });
 });
 
@@ -396,5 +433,30 @@ describe('Updater Store & Antigravity-Style UI Components', () => {
     const fallback = container.querySelector('[data-testid="settings-updates-web-fallback"]');
     expect(fallback).not.toBeNull();
     expect(fallback?.textContent).toContain('Windows desktop app');
+  });
+
+  it('renders visible Restart to Update button inside HomeShelf hero header when ready', async () => {
+    useUpdaterStore.setState({
+      status: makeStatus({
+        phase: 'ready',
+        source: 'local',
+        availableVersion: '2.6.1',
+        availableBuildId: '2.6.1-20261201T215000Z-aaaa9999',
+        downloadProgress: 100,
+        message: 'Local build v2.6.1 ready · Restart to update',
+      }),
+    });
+
+    await act(async () => {
+      root.render(<HomeShelf />);
+      await Promise.resolve();
+    });
+
+    const hero = container.querySelector('[data-testid="home-hero-banner"]');
+    expect(hero).not.toBeNull();
+    const heroUpdateBtn = hero?.querySelector('[data-testid="header-restart-update-btn"]');
+    expect(heroUpdateBtn).not.toBeNull();
+    expect(heroUpdateBtn?.textContent).toContain('Restart to Update');
+    expect(container.querySelector('[data-testid="rail-update-btn"]')).not.toBeNull();
   });
 });

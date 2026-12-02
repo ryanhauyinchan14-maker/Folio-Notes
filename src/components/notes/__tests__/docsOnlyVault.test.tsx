@@ -244,4 +244,59 @@ describe('Docs-Only Vault Lock', () => {
     await waitForUi(() => useAppStore.getState().activeNotebook === null);
     expect(useAppStore.getState().unlockedMasterKey).toBeNull();
   });
+
+  it('hides the AI Study button on Vault-locked Docs unless allowed in Settings', async () => {
+    const doc = await useAppStore.getState().createNotebook({
+      title: 'Vault AI Guardrail Doc',
+      mode: 'notes',
+      folderId: null,
+      cover: COVER_PRESETS[0].cover,
+      paper: { ...DEFAULT_PAPER_CONFIG },
+      openImmediately: true,
+    });
+
+    await act(async () => {
+      root.render(<NotesEditor />);
+    });
+    await waitForUi(() => Boolean(container.querySelector('[data-testid="notes-toggle-ai-btn"]')));
+    expect(container.querySelector('[data-testid="notes-toggle-ai-btn"]')).not.toBeNull();
+
+    // Lock the Doc via Vault and reopen it (default blockAiOnVaultLocked = true)
+    const rk = generateRecoveryKey();
+    await act(async () => {
+      await useAppStore.getState().closeNotebook();
+      await useAppStore.getState().setupVaultAndMaybeLockNotebook('VaultAiPass99!', rk, doc.id);
+      await useAppStore.getState().unlockNotebookWithPassword(doc.id, 'VaultAiPass99!', 'open');
+      root.render(<NotesEditor />);
+    });
+    await waitForUi(() => Boolean(container.querySelector('[data-testid="notes-vault-lock-btn"]')));
+
+    expect(useAppStore.getState().blockAiOnVaultLocked).toBe(true);
+    expect(container.querySelector('[data-testid="notes-toggle-ai-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="notes-ai-panel"]')).toBeNull();
+
+    // Allow AI on Vault-locked Docs in Settings -> AI Study button appears & opens panel
+    await act(async () => {
+      useAppStore.getState().setBlockAiOnVaultLocked(false);
+    });
+    await waitForUi(() => Boolean(container.querySelector('[data-testid="notes-toggle-ai-btn"]')));
+    const aiToggleBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="notes-toggle-ai-btn"]',
+    )!;
+    expect(aiToggleBtn).not.toBeNull();
+
+    await act(async () => {
+      aiToggleBtn.click();
+    });
+    await waitForUi(() => Boolean(container.querySelector('[data-testid="notes-ai-panel"]')));
+    expect(container.querySelector('[data-testid="notes-ai-panel"]')).not.toBeNull();
+
+    // Re-blocking AI in Settings hides the button and immediately closes the AI panel
+    await act(async () => {
+      useAppStore.getState().setBlockAiOnVaultLocked(true);
+    });
+    await waitForUi(() => container.querySelector('[data-testid="notes-toggle-ai-btn"]') === null);
+    expect(container.querySelector('[data-testid="notes-toggle-ai-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="notes-ai-panel"]')).toBeNull();
+  });
 });

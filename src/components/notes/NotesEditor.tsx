@@ -53,7 +53,13 @@ import {
 } from '../../utils/exportNotebook';
 import { isSupportedImageFile, processUploadedImage } from '../../utils/imageImport';
 import { resolveDeskBackdropProps } from '../../utils/settings';
+import {
+  blurAiPanelOnOutsidePointerDown,
+  blurExternalActiveElement,
+  canPassThroughUndoFromTarget,
+} from '../../utils/shortcuts';
 import { hasVaultSetup } from '../../utils/vaultCrypto';
+import { UpdateHeaderButton } from '../common/UpdatePill';
 import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
 import { InsertSketchModal } from '../modals/InsertSketchModal';
 import { SettingsModal } from '../modals/SettingsModal';
@@ -102,6 +108,8 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   const openSplitNotebook = useAppStore((s) => s.openSplitNotebook);
   const createFlashcards = useAppStore((s) => s.createFlashcards);
   const defaultSlideSizePreset = useAppStore((s) => s.defaultSlideSizePreset);
+  const blockAiOnVaultLocked = useAppStore((s) => s.blockAiOnVaultLocked);
+  const isAiBlockedByVault = Boolean(activeNotebook?.isLocked && blockAiOnVaultLocked);
 
   const activePage = pages[0] ?? null;
   const initialNoteData: NoteDocumentData = useMemo(
@@ -113,6 +121,12 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
   const [titleDraft, setTitleDraft] = useState(activeNotebook?.title ?? 'Untitled Document');
   const [outlineOpen, setOutlineOpen] = useState(() => !useAppStore.getState().splitPane);
   const [aiOpen, setAiOpen] = useState(false);
+
+  useEffect(() => {
+    if (isAiBlockedByVault && aiOpen) {
+      setAiOpen(false);
+    }
+  }, [isAiBlockedByVault, aiOpen]);
   const [exportOpen, setExportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [splitPickerOpen, setSplitPickerOpen] = useState(false);
@@ -586,11 +600,15 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
         closeFindBar();
         return;
       }
+      const isUndoOrRedoKey =
+        (mod && !e.altKey && e.key.toLowerCase() === 'z') ||
+        (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'y');
       const target = e.target;
       if (
         target instanceof HTMLElement &&
         (['input', 'textarea', 'select'].includes(target.tagName.toLowerCase()) ||
-          target.isContentEditable)
+          target.isContentEditable) &&
+        !(isUndoOrRedoKey && canPassThroughUndoFromTarget(target))
       ) {
         return;
       }
@@ -748,6 +766,8 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
       data-testid="notes-editor-shell"
       data-folio-font-area="notes"
       style={deskAppearance.style}
+      onPointerDownCapture={(e) => blurAiPanelOnOutsidePointerDown(e.target)}
+      onMouseDownCapture={(e) => blurAiPanelOnOutsidePointerDown(e.target)}
       className={`flex h-full flex-col overflow-hidden text-[var(--navy-900)] ${deskAppearance.className}`}
     >
       {/* Top Floating Glass Header */}
@@ -827,6 +847,8 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
             )}
           </span>
 
+          {paneRole !== 'split' && <UpdateHeaderButton />}
+
           {activeNotebook && (
             <button
               type="button"
@@ -886,19 +908,21 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
             <span className="hidden sm:inline">Split</span>
           </button>
 
-          <button
-            type="button"
-            data-testid="notes-toggle-ai-btn"
-            onClick={() => setAiOpen((o) => !o)}
-            className={`folio-press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-bold ${
-              aiOpen
-                ? 'folio-glass-active'
-                : 'border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-tint)]'
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
-            <span>AI Study</span>
-          </button>
+          {!isAiBlockedByVault && (
+            <button
+              type="button"
+              data-testid="notes-toggle-ai-btn"
+              onClick={() => setAiOpen((o) => !o)}
+              className={`folio-press inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-bold ${
+                aiOpen
+                  ? 'folio-glass-active'
+                  : 'border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:bg-[var(--surface-tint)]'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[var(--crimson-500)]" />
+              <span>AI Study</span>
+            </button>
+          )}
 
           <div ref={exportMenuRef} className="relative">
             <button
@@ -1050,6 +1074,8 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
           <main
             ref={scrollViewportRef}
             data-testid="notes-scroll-viewport"
+            onPointerDownCapture={(e) => blurExternalActiveElement(e.currentTarget)}
+            onMouseDownCapture={(e) => blurExternalActiveElement(e.currentTarget)}
             className="custom-scrollbar flex-1 overflow-y-auto px-4 pb-20 pt-4"
           >
             <div
@@ -1140,13 +1166,14 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ paneRole = 'primary' }
         </div>
 
         <NotesAiPanel
-          open={aiOpen}
+          open={aiOpen && !isAiBlockedByVault}
           documentText={plainText}
           getSelectedText={() => {
             if (!editor) return '';
             const { from, to } = editor.state.selection;
             return from === to ? '' : editor.state.doc.textBetween(from, to, ' ');
           }}
+          isVaultLocked={Boolean(activeNotebook?.isLocked)}
           onInsertAtCursor={(text) => {
             editor?.chain().focus().insertContent(`<p>${text.replace(/\n/g, '<br/>')}</p>`).run();
           }}

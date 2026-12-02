@@ -2,6 +2,7 @@ export type MarkdownInlineNode =
   | { type: 'text'; value: string }
   | { type: 'code'; value: string }
   | { type: 'math'; latex: string; display: boolean }
+  | { type: 'sup'; children: MarkdownInlineNode[] }
   | { type: 'strong'; children: MarkdownInlineNode[] }
   | { type: 'em'; children: MarkdownInlineNode[] }
   | { type: 'del'; children: MarkdownInlineNode[] }
@@ -36,6 +37,7 @@ const ESCAPABLE_PUNCTUATION = new Set([
   '!',
   '|',
   '>',
+  '^',
 ]);
 
 function pushText(nodes: MarkdownInlineNode[], value: string): void {
@@ -207,6 +209,86 @@ function parseLinkAt(
   const href = text.slice(i + 1, j - 1).trim();
   if (!label || !isSafeHttpUrl(href)) return null;
   return { label, href, endIndex: j };
+}
+
+const SUP_BASE_CHAR_RE = /[A-Za-z0-9)\]}°α-ωΑ-Ωπ]/;
+
+function findBalancedGroup(
+  text: string,
+  openIdx: number,
+  openChar: string,
+  closeChar: string,
+): number {
+  let depth = 1;
+  for (let i = openIdx + 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\n') return -1;
+    if (c === '\\' && i + 1 < text.length) {
+      i++;
+      continue;
+    }
+    if (c === openChar) depth++;
+    else if (c === closeChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function parseBareSuperscriptAt(
+  text: string,
+  caretIdx: number,
+): { inner: string; endIndex: number } | null {
+  if (caretIdx <= 0 || caretIdx + 1 >= text.length) return null;
+  if (!SUP_BASE_CHAR_RE.test(text[caretIdx - 1] ?? '')) return null;
+
+  const after = text[caretIdx + 1];
+  if (after === '{') {
+    const closeBrace = findBalancedGroup(text, caretIdx + 1, '{', '}');
+    if (closeBrace !== -1) {
+      const inner = text.slice(caretIdx + 2, closeBrace).trim();
+      if (inner.length > 0) {
+        return { inner, endIndex: closeBrace + 1 };
+      }
+    }
+    return null;
+  }
+
+  if (after === '(') {
+    const closeParen = findBalancedGroup(text, caretIdx + 1, '(', ')');
+    if (closeParen !== -1) {
+      const inner = text.slice(caretIdx + 2, closeParen).trim();
+      if (
+        inner.length > 0 &&
+        inner.length <= 32 &&
+        /^[A-Za-z0-9+\-*/÷×·.,\s()[\]{}α-ωΑ-Ωπ∞]+$/.test(inner) &&
+        !/[A-Za-z]{4,}\s+[A-Za-z]{4,}/.test(inner)
+      ) {
+        return { inner, endIndex: closeParen + 1 };
+      }
+    }
+    return null;
+  }
+
+  const rest = text.slice(caretIdx + 1);
+  const numMatch = /^([+-]?\d+(?:\.\d+)?)(?!\d|\.\d)/.exec(rest);
+  if (numMatch) {
+    return {
+      inner: numMatch[1],
+      endIndex: caretIdx + 1 + numMatch[1].length,
+    };
+  }
+
+  const symMatch = /^([+-]?[A-Za-z])(?![A-Za-z0-9])/.exec(rest);
+  if (symMatch) {
+    return {
+      inner: symMatch[1],
+      endIndex: caretIdx + 1 + symMatch[1].length,
+    };
+  }
+
+  return null;
 }
 
 /**
@@ -491,6 +573,19 @@ export function parseMarkdownInline(text: string): MarkdownInlineNode[] {
           children: parseMarkdownInline(inner),
         });
         i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    // Bare math exponents outside `$...$` (`x^2`, `(x + d)^2`, `x^(n-1)`, `10^-3`, `e^-x`)
+    if (ch === '^') {
+      const supMatch = parseBareSuperscriptAt(normalized, i);
+      if (supMatch) {
+        nodes.push({
+          type: 'sup',
+          children: parseMarkdownInline(supMatch.inner),
+        });
+        i = supMatch.endIndex;
         continue;
       }
     }
@@ -1005,8 +1100,31 @@ const SUPERSCRIPT_MAP: Record<string, string> = {
   '=': '⁼',
   '(': '⁽',
   ')': '⁾',
-  n: 'ⁿ',
+  a: 'ᵃ',
+  b: 'ᵇ',
+  c: 'ᶜ',
+  d: 'ᵈ',
+  e: 'ᵉ',
+  f: 'ᶠ',
+  g: 'ᵍ',
+  h: 'ʰ',
   i: 'ⁱ',
+  j: 'ʲ',
+  k: 'ᵏ',
+  l: 'ˡ',
+  m: 'ᵐ',
+  n: 'ⁿ',
+  o: 'ᵒ',
+  p: 'ᵖ',
+  r: 'ʳ',
+  s: 'ˢ',
+  t: 'ᵗ',
+  u: 'ᵘ',
+  v: 'ᵛ',
+  w: 'ʷ',
+  x: 'ˣ',
+  y: 'ʸ',
+  z: 'ᶻ',
 };
 
 function readArg(src: string, start: number): { value: string; next: number } | null {
@@ -1246,6 +1364,11 @@ function serializeInlineToPlainText(nodes: MarkdownInlineNode[]): string {
           return node.value;
         case 'math':
           return latexToReadableUnicode(node.latex);
+        case 'sup': {
+          const inner = serializeInlineToPlainText(node.children);
+          const mapped = toUnicodeScript(inner, SUPERSCRIPT_MAP);
+          return mapped ?? `^${inner.length > 1 ? `(${inner})` : inner}`;
+        }
         case 'strong':
         case 'em':
         case 'del':

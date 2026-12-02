@@ -2213,8 +2213,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 Block AI on Vault-Locked Docs
                               </div>
                               <p className="text-[11px] text-[var(--navy-600)]">
-                                Keep encrypted Docs 100% offline by blocking AI calls across ALL
-                                providers.
+                                Keep encrypted Docs 100% offline by hiding AI Study and blocking AI
+                                calls across ALL providers.
                               </p>
                             </div>
                           </div>

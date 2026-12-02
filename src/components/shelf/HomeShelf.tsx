@@ -66,6 +66,7 @@ import {
 } from '../../utils/pwa';
 import { hasVaultSetup } from '../../utils/vaultCrypto';
 import { PaperShaderBackdrop } from '../common/PaperShaderBackdrop';
+import { UpdateHeaderButton } from '../common/UpdatePill';
 import { CommandPaletteModal } from '../modals/CommandPaletteModal';
 import { ExportModal } from '../modals/ExportModal';
 import { FlashcardsStudioModal } from '../modals/FlashcardsStudioModal';
@@ -870,7 +871,7 @@ export const HomeShelf: React.FC = () => {
                 className="folio-press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--navy-900)] hover:bg-[var(--surface-tint)]"
               >
                 <Edit3 className="h-3.5 w-3.5" />
-                Edit Cover / Tags / Move
+                Edit Cover
               </button>
               <button
                 type="button"
@@ -1314,49 +1315,54 @@ export const HomeShelf: React.FC = () => {
                 </nav>
               )}
 
-              {activeFolderName ? (
-                <h1 className="folio-display-heading text-3xl font-bold tracking-[-0.03em] text-[var(--navy-900)] sm:text-[40px] sm:leading-[1.08]">
-                  {activeFolderName}
-                </h1>
-              ) : editingHeroHeadline ? (
-                <input
-                  ref={heroInputRef}
-                  data-testid="hero-headline-input"
-                  type="text"
-                  maxLength={80}
-                  value={heroDraft}
-                  onChange={(e) => setHeroDraft(e.target.value)}
-                  onBlur={commitHeroHeadline}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitHeroHeadline();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setHeroDraft(heroHeadline);
-                      setEditingHeroHeadline(false);
-                    }
-                  }}
-                  aria-label="Edit workspace headline"
-                  className="folio-display-heading w-full max-w-lg rounded-2xl border border-[var(--crimson-500)] bg-[var(--surface-elevated)] px-3.5 py-1 text-3xl font-bold tracking-[-0.03em] text-[var(--navy-900)] shadow-sm outline-none ring-4 ring-[var(--crimson-glow)] sm:text-[40px]"
-                />
-              ) : (
-                <h1 className="folio-display-heading text-3xl font-bold tracking-[-0.03em] text-[var(--navy-900)] sm:text-[40px] sm:leading-[1.08]">
-                  <button
-                    type="button"
-                    data-testid="hero-headline-button"
-                    title="Click to customize your workspace headline"
-                    onClick={() => {
-                      setHeroDraft(heroHeadline);
-                      setEditingHeroHeadline(true);
-                    }}
-                    className="group -ml-2 inline-flex items-center gap-2 rounded-2xl px-2 py-0.5 text-left transition duration-150 hover:bg-[var(--surface-elevated)]/65"
-                  >
-                    <span>{heroHeadline}</span>
-                    <Pencil className="h-4 w-4 shrink-0 text-[var(--navy-600)] opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
-                  </button>
-                </h1>
-              )}
+              <div className="flex w-full flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  {activeFolderName ? (
+                    <h1 className="folio-display-heading text-3xl font-bold tracking-[-0.03em] text-[var(--navy-900)] sm:text-[40px] sm:leading-[1.08]">
+                      {activeFolderName}
+                    </h1>
+                  ) : editingHeroHeadline ? (
+                    <input
+                      ref={heroInputRef}
+                      data-testid="hero-headline-input"
+                      type="text"
+                      maxLength={80}
+                      value={heroDraft}
+                      onChange={(e) => setHeroDraft(e.target.value)}
+                      onBlur={commitHeroHeadline}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitHeroHeadline();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setHeroDraft(heroHeadline);
+                          setEditingHeroHeadline(false);
+                        }
+                      }}
+                      aria-label="Edit workspace headline"
+                      className="folio-display-heading w-full max-w-lg rounded-2xl border border-[var(--crimson-500)] bg-[var(--surface-elevated)] px-3.5 py-1 text-3xl font-bold tracking-[-0.03em] text-[var(--navy-900)] shadow-sm outline-none ring-4 ring-[var(--crimson-glow)] sm:text-[40px]"
+                    />
+                  ) : (
+                    <h1 className="folio-display-heading text-3xl font-bold tracking-[-0.03em] text-[var(--navy-900)] sm:text-[40px] sm:leading-[1.08]">
+                      <button
+                        type="button"
+                        data-testid="hero-headline-button"
+                        title="Click to customize your workspace headline"
+                        onClick={() => {
+                          setHeroDraft(heroHeadline);
+                          setEditingHeroHeadline(true);
+                        }}
+                        className="group -ml-2 inline-flex items-center gap-2 rounded-2xl px-2 py-0.5 text-left transition duration-150 hover:bg-[var(--surface-elevated)]/65"
+                      >
+                        <span>{heroHeadline}</span>
+                        <Pencil className="h-4 w-4 shrink-0 text-[var(--navy-600)] opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
+                      </button>
+                    </h1>
+                  )}
+                </div>
+                <UpdateHeaderButton />
+              </div>
 
               <p className="mt-1.5 text-xs font-medium text-[var(--navy-600)] tabular-nums">
                 {librarySummary.drawingCount} canvas

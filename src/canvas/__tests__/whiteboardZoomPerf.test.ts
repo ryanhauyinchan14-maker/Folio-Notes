@@ -175,4 +175,57 @@ describe('Infinite Whiteboard Deep Zoom-Out & Anti-Lag Performance', () => {
     expect(longCtx.fill).not.toHaveBeenCalled();
     expect(longCtx.lineTo.mock.calls.length).toBeLessThanOrEqual(20);
   });
+
+  it('4. Keeps normal handwritten letters & decimal dots crisp at 18%-30% zoom without square fillRect proxies', () => {
+    const letterPts: StrokePoint[] = [
+      { x: 100, y: 100, pressure: 0.5 },
+      { x: 112, y: 114, pressure: 0.5 },
+      { x: 125, y: 128, pressure: 0.5 },
+    ];
+    const letterStroke: Stroke = {
+      id: 'letter-x',
+      tool: 'pen',
+      color: '#072D59',
+      size: 3,
+      opacity: 1,
+      simulatePressure: false,
+      points: letterPts,
+      bounds: computeBoundsFromPoints(letterPts, 1.5),
+      createdAt: 1,
+    };
+
+    const dotPts: StrokePoint[] = [
+      { x: 140, y: 120, pressure: 0.5 },
+      { x: 143, y: 123, pressure: 0.5 },
+    ];
+    const dotStroke: Stroke = {
+      id: 'decimal-dot',
+      tool: 'pen',
+      color: '#072D59',
+      size: 3,
+      opacity: 1,
+      simulatePressure: false,
+      points: dotPts,
+      bounds: computeBoundsFromPoints(dotPts, 1.5),
+      createdAt: 1,
+    };
+
+    for (const zoom of [0.30, 0.18]) {
+      const letterCtx = makeMockCtx();
+      drawCommittedStroke(letterCtx as unknown as CanvasRenderingContext2D, letterStroke, true, false, zoom);
+      expect(letterCtx.fill).toHaveBeenCalledTimes(1);
+      expect(letterCtx.fillRect).not.toHaveBeenCalled();
+
+      const dotCtx = makeMockCtx();
+      drawCommittedStroke(dotCtx as unknown as CanvasRenderingContext2D, dotStroke, true, false, zoom);
+      expect(dotCtx.fill).toHaveBeenCalledTimes(1);
+      expect(dotCtx.fillRect).not.toHaveBeenCalled();
+    }
+
+    // Only falls back to fillRect proxy once zoomed far out (<12% zoom AND <4.5px on screen)
+    const farLetterCtx = makeMockCtx();
+    drawCommittedStroke(farLetterCtx as unknown as CanvasRenderingContext2D, letterStroke, true, false, 0.05);
+    expect(farLetterCtx.fillRect).toHaveBeenCalledTimes(1);
+    expect(farLetterCtx.fill).not.toHaveBeenCalled();
+  });
 });
